@@ -1,7 +1,9 @@
 // Exact A4 Portrait 2x9 (18 cards/page) Cut-Out Label Generator
 // Matches user's Copy_of_Watch_List_-_#88.pdf layout 1-to-1
+// Prioritizes Column C Cell Notes / Label Notes when present (just like Google Sheet #88 tab!)
 
 import { getPhotoUrl } from "./cloudinary.js";
+import { parseCellNote } from "./constants.js";
 
 function escHtml(str) {
   return String(str || "")
@@ -12,11 +14,27 @@ function escHtml(str) {
 }
 
 export function buildLabelBulletLines(watch) {
-  // If user wrote custom label lines, merge or display nicely with conditions
+  // If user has explicit Label Notes / Column C Cell Note bullet lines (e.g. "- w/ Tin Can Only\n- B&B turned yellow\n- Used Condition"),
+  // use those exact bullets cleanly just like the #88 Google Sheet tab!
+  const rawNote = (watch.labelNotes || watch.cellNote || "").trim();
+  if (rawNote) {
+    const parsed = parseCellNote(rawNote);
+    if (parsed.labelBullets.length > 0) {
+      // Include modNote if not already represented
+      const out = [...parsed.labelBullets];
+      if (watch.modNote) {
+        const modClean = watch.modNote.trim();
+        if (modClean && !out.some((b) => b.toLowerCase().includes(modClean.toLowerCase()))) {
+          out.splice(Math.min(1, out.length), 0, modClean);
+        }
+      }
+      return out;
+    }
+  }
+
+  // Fallback: build from structured condition chips + modNote
   const bullets = [];
   const conds = Array.isArray(watch.conditions) ? watch.conditions : [];
-
-  // Put completeness first (Watch Only / w/ Box / Full Set)
   const completeness = conds.filter((c) => /watch only|box|full set/i.test(c));
   const wear = conds.filter((c) => /condition/i.test(c));
   const defects = conds.filter((c) => !completeness.includes(c) && !wear.includes(c) && c !== "Others");
@@ -24,10 +42,8 @@ export function buildLabelBulletLines(watch) {
   completeness.forEach((c) => bullets.push(c));
   defects.forEach((c) => bullets.push(c));
 
-  // Add custom mod/label notes (e.g. "w/ DW-8201GF-8 B&B", "Missing 4 bezel screws")
-  const extraRaw = (watch.labelNotes || watch.modNote || "").trim();
-  if (extraRaw) {
-    extraRaw
+  if (watch.modNote) {
+    watch.modNote
       .split(/\n|·/)
       .map((s) => s.trim().replace(/^[-•]\s*/, ""))
       .filter(Boolean)
@@ -89,9 +105,9 @@ export function renderLabelCardHTML(watch, options = {}) {
 }
 
 export function renderA4PagesHTML(watches, options = {}) {
-  const PER_PAGE = 18; // 2 columns x 9 rows matching #88.pdf
+  const PER_PAGE = 18;
   if (!watches.length) {
-    return `<div class="empty-state">Select a batch (e.g. <strong>#88</strong>) or add watches to the print queue to preview A4 cut-out labels.</div>`;
+    return `<div class="empty-state">Select a batch (e.g. <strong>#88</strong>) or click <strong>🖨 Print Batch</strong> on any batch header bar to preview A4 cut-out labels.</div>`;
   }
 
   const pages = [];

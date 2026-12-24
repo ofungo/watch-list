@@ -53,21 +53,21 @@ export function getTagColor(tag) {
 }
 
 export const PROXY_SERVICES = [
-  { name: "Funbid (Yahoo)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6, defaultTaxRate: 0.1 },
-  { name: "Funbid (Mercari)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6, defaultTaxRate: 0 },
-  { name: "Funbid (Rakuten)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6, defaultTaxRate: 0 },
-  { name: "Funbid (Rakuma)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6, defaultTaxRate: 0 },
-  { name: "Buyee (Yahoo)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500, defaultTaxRate: 0 },
-  { name: "Buyee (Mercari)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500, defaultTaxRate: 0 },
-  { name: "Buyee (Fleamarket)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500, defaultTaxRate: 0 },
-  { name: "Mercari (ofungo)", currency: "JPY", feeCurrency: "JPY", defaultFee: 0, defaultTaxRate: 0 },
-  { name: "Mercari (meetfung)", currency: "JPY", feeCurrency: "JPY", defaultFee: 0, defaultTaxRate: 0 },
-  { name: "Carousell", currency: "HKD", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
-  { name: "FB Group", currency: "HKD", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
-  { name: "WatchWAY", currency: "GBP", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
-  { name: "Tiktox", currency: "GBP", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
-  { name: "MY Shopee", currency: "MYR", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
-  { name: "Other", currency: "HKD", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 }
+  { name: "Funbid (Yahoo)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6 },
+  { name: "Funbid (Mercari)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6 },
+  { name: "Funbid (Rakuten)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6 },
+  { name: "Funbid (Rakuma)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6 },
+  { name: "Buyee (Yahoo)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500 },
+  { name: "Buyee (Mercari)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500 },
+  { name: "Buyee (Fleamarket)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500 },
+  { name: "Mercari (ofungo)", currency: "JPY", feeCurrency: "JPY", defaultFee: 0 },
+  { name: "Mercari (meetfung)", currency: "JPY", feeCurrency: "JPY", defaultFee: 0 },
+  { name: "Carousell", currency: "HKD", feeCurrency: "HKD", defaultFee: 0 },
+  { name: "FB Group", currency: "HKD", feeCurrency: "HKD", defaultFee: 0 },
+  { name: "WatchWAY", currency: "GBP", feeCurrency: "HKD", defaultFee: 0 },
+  { name: "Tiktox", currency: "GBP", feeCurrency: "HKD", defaultFee: 0 },
+  { name: "MY Shopee", currency: "MYR", feeCurrency: "HKD", defaultFee: 0 },
+  { name: "Other", currency: "HKD", feeCurrency: "HKD", defaultFee: 0 }
 ];
 
 export const LIFECYCLE_STATUSES = [
@@ -81,8 +81,6 @@ export const LIFECYCLE_STATUSES = [
   { value: "Sold", label: "Sold", color: "sold" },
   { value: "Keeper", label: "Keeper", color: "dark" }
 ];
-
-export const ITEM_GRADES = ["Pre-Owned", "Brand New"];
 
 export const SALES_CHANNELS = [
   "Carousell",
@@ -126,7 +124,6 @@ export function formatDateISO(dateStr) {
   if (!dateStr) return "";
   const s = String(dateStr).trim();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
-  // Parse formats like 30-Aug-2026, 12-July-2023
   const m = s.match(/^(\d{1,2})[-/\s]([A-Za-z]+)[-/\s](\d{4})$/);
   if (m) {
     const months = {
@@ -139,9 +136,7 @@ export function formatDateISO(dateStr) {
     if (mm) return `${m[3]}-${mm}-${m[1].padStart(2, "0")}`;
   }
   const d = new Date(s);
-  if (!Number.isNaN(d.getTime())) {
-    return d.toISOString().slice(0, 10);
-  }
+  if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
   return s;
 }
 
@@ -154,34 +149,48 @@ export function formatDateDisplay(isoStr) {
   return `${m[3]}-${monthName}-${m[1]}`;
 }
 
+export function round2(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+}
+
+export function round5(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 100000) / 100000;
+}
+
+// Primary workflow: User enters Actual Paid HKD (unitPriceHKD) + Original Foreign Price (e.g. JPY),
+// so Ex. Rate is auto-calculated as: Ex.Rate = unitPriceHKD / foreignPrice!
+// Fallback: if unitPriceHKD is 0 but foreignPrice > 0 and fxRate > 0, computes unitPriceHKD = foreignPrice * fxRate.
 export function computeWatchCosts(item) {
-  const fx = Number(item.fxRate) || 0;
   const qty = Math.max(1, Number(item.qty) || 1);
   const foreignPrice = Number(item.foreignPrice) || 0;
   const foreignCurrency = item.foreignCurrency || "JPY";
 
-  // If HKD unitPrice is explicitly provided and foreignPrice is 0, keep unitPrice;
-  // otherwise compute from foreignPrice * fx when fx > 0
   let unitPriceHKD = Number(item.unitPriceHKD) || 0;
+  let fxRate = Number(item.fxRate) || 0;
+
   if (foreignCurrency === "HKD") {
-    if (foreignPrice > 0 && unitPriceHKD === 0) unitPriceHKD = foreignPrice;
-  } else if (foreignPrice > 0 && fx > 0 && item.autoCalcUnit !== false) {
-    unitPriceHKD = round2(foreignPrice * fx);
+    if (unitPriceHKD === 0 && foreignPrice > 0) unitPriceHKD = foreignPrice;
+    fxRate = 1;
+  } else if (unitPriceHKD > 0 && foreignPrice > 0) {
+    // True effective exchange rate paid to Funbid / Buyee
+    fxRate = round5(unitPriceHKD / foreignPrice);
+  } else if (unitPriceHKD === 0 && foreignPrice > 0 && fxRate > 0) {
+    unitPriceHKD = round2(foreignPrice * fxRate);
   }
 
   const feeRaw = Number(item.serviceFee) || 0;
-  const feeHKD = item.serviceFeeCurrency === "JPY" && fx > 0 ? round2(feeRaw * fx) : feeRaw;
+  const feeHKD = item.serviceFeeCurrency === "JPY" && fxRate > 0 ? round2(feeRaw * fxRate) : feeRaw;
 
   const taxRaw = Number(item.tax) || 0;
-  const taxHKD = item.taxCurrency === "JPY" && fx > 0 ? round2(taxRaw * fx) : taxRaw;
+  const taxHKD = item.taxCurrency === "JPY" && fxRate > 0 ? round2(taxRaw * fxRate) : taxRaw;
 
   const localRaw = Number(item.localShipping) || 0;
-  const localHKD = item.localShippingCurrency === "JPY" && fx > 0 ? round2(localRaw * fx) : localRaw;
+  const localHKD = item.localShippingCurrency === "JPY" && fxRate > 0 ? round2(localRaw * fxRate) : localRaw;
 
   const intlHKD = Number(item.intlShipping) || 0;
 
   const discRaw = Math.abs(Number(item.discount) || 0);
-  const discHKD = item.discountCurrency === "JPY" && fx > 0 ? round2(discRaw * fx) : discRaw;
+  const discHKD = item.discountCurrency === "JPY" && fxRate > 0 ? round2(discRaw * fxRate) : discRaw;
 
   const computedTotal = round2(unitPriceHKD + feeHKD + taxHKD + localHKD + intlHKD - discHKD);
   const totalCost =
@@ -196,6 +205,7 @@ export function computeWatchCosts(item) {
 
   return {
     qty,
+    fxRate,
     unitPriceHKD,
     feeHKD,
     taxHKD,
@@ -208,8 +218,32 @@ export function computeWatchCosts(item) {
   };
 }
 
-export function round2(n) {
-  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+export function parseCellNote(rawNote) {
+  const lines = String(rawNote || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!lines.length) return { orderId: "", labelBullets: [] };
+
+  let orderId = "";
+  const labelBullets = [];
+
+  lines.forEach((line, idx) => {
+    // First line like "b1241124919", "t1219043003", "HK406994", "m1232915820"
+    if (
+      idx === 0 &&
+      !line.startsWith("-") &&
+      !line.startsWith("•") &&
+      /^[a-zA-Z]{0,4}\d{5,14}(?:\s*[/|-]\s*[a-zA-Z0-9]+)?$/.test(line)
+    ) {
+      orderId = line;
+    } else {
+      const cleaned = line.replace(/^[-•*]\s*/, "").trim();
+      if (cleaned) labelBullets.push(cleaned);
+    }
+  });
+
+  return { orderId, labelBullets };
 }
 
 export function parseBatchSortKey(batchId) {

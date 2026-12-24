@@ -29,26 +29,34 @@ import {
   formatDateDisplay,
   computeWatchCosts,
   round2,
+  round5,
   parseBatchSortKey
 } from "./constants.js";
 
 import { uploadWatchPhoto, isCloudinaryConfigured, getPhotoUrl } from "./cloudinary.js";
-import { parseOrderText, runBrowserOCR, runGeminiVisionOCR } from "./ocr.js";
-import { importWatchListZip, exportToCSV, exportToJSON } from "./importer.js";
+import { parseOrderText, runBrowserOCR, runGeminiVisionOCR, parseBulkPastedTable, runBulkFileExtract } from "./ocr.js";
+import {
+  importWatchListZip,
+  importCellNotesFromXlsx,
+  importCellNotesFromJson,
+  exportToCSV,
+  exportToJSON
+} from "./importer.js";
 import { renderA4PagesHTML } from "./labels.js";
 
 // ==================== STATE ====================
 const state = {
   user: null,
   activeTab: "watches",
-  viewMode: "table", // 'table' | 'grid'
+  viewMode: "table",
+  groupByBatch: true,
+  collapsedBatches: new Set(),
   watches: [],
   parts: [],
   settings: {
     cloudinaryCloudName: "",
     cloudinaryUploadPreset: "",
-    cloudinaryFolder: "watch-list",
-    defaultFxRate: 0.052
+    cloudinaryFolder: "watch-list"
   },
   filters: {
     search: "",
@@ -56,18 +64,22 @@ const state = {
     status: "",
     proxy: "",
     condition: "",
-    sort: "newest",
+    sort: "batch-desc",
     page: 1,
-    pageSize: 60
+    pageSize: 80
   },
   partFilters: {
     search: "",
     status: "",
     proxy: ""
   },
-  labelQueue: [], // array of watch IDs
+  labelQueue: [],
   selectedConditions: new Set(),
-  autoUnitPriceLocked: false
+  // Inline chip popover state
+  popoverWatchId: null,
+  popoverConditions: new Set(),
+  // Bulk import staging rows
+  bulkRows: []
 };
 
 // ==================== HELPERS ====================
@@ -116,9 +128,35 @@ function statusChipHTML(status) {
   return `<span class="chip chip-${color}">${escHtml(status || "In Stock")}</span>`;
 }
 
-// ==================== INITIALIZE STATIC CONTROLS ====================
+function fmtShortMoney(val, currency = "HKD") {
+  const n = Number(val) || 0;
+  if (n === 0) return "—";
+  if (currency === "JPY") return `¥${Math.round(n).toLocaleString("en-US")}`;
+  return `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+// ==================== DARK / LIGHT THEME ====================
+function initTheme() {
+  const saved = localStorage.getItem("wl_theme");
+  const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  const theme = saved || (prefersDark ? "dark" : "light");
+  applyTheme(theme);
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute("data-theme", theme);
+  localStorage.setItem("wl_theme", theme);
+  const btn = $("btn-theme-toggle");
+  if (btn) btn.textContent = theme === "dark" ? "☀️" : "🌙";
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute("data-theme") || "light";
+  applyTheme(cur === "dark" ? "light" : "dark");
+}
+
+// ==================== STATIC CONTROLS ====================
 function initStaticControls() {
-  // Lifecycle status selects
   const filterStatus = $("wl-filter-status");
   const wfStatus = $("wf-status");
   LIFECYCLE_STATUSES.forEach((s) => {
@@ -126,27 +164,24 @@ function initStaticControls() {
     wfStatus.insertAdjacentHTML("beforeend", `<option value="${escHtml(s.value)}">${escHtml(s.label)}</option>`);
   });
 
-  // Condition filter & picker
   const filterCond = $("wl-filter-condition");
   const picker = $("wf-condition-picker");
+  const popList = $("chip-popover-list");
   ALL_CONDITION_TAGS.forEach(({ tag, color }) => {
     filterCond.insertAdjacentHTML("beforeend", `<option value="${escHtml(tag)}">${escHtml(tag)}</option>`);
-    picker.insertAdjacentHTML(
-      "beforeend",
-      `<button type="button" class="chip chip-${color} chip-toggle" data-cond-tag="${escHtml(tag)}">${escHtml(tag)}</button>`
-    );
+    const btnHtml = `<button type="button" class="chip chip-${color} chip-toggle" data-cond-tag="${escHtml(tag)}">${escHtml(tag)}</button>`;
+    picker.insertAdjacentHTML("beforeend", btnHtml);
+    popList.insertAdjacentHTML("beforeend", btnHtml);
   });
 
-  // Proxy selects
-  const proxySelects = [$("wf-proxy"), $("pf-proxy")];
-  proxySelects.forEach((sel) => {
+  [$("wf-proxy"), $("pf-proxy"), $("bk-proxy")].forEach((sel) => {
     sel.innerHTML = `<option value="">— Select —</option>`;
     PROXY_SERVICES.forEach((p) => {
       sel.insertAdjacentHTML("beforeend", `<option value="${escHtml(p.name)}">${escHtml(p.name)}</option>`);
     });
   });
+  $("bk-proxy").value = "Funbid (Yahoo)";
 
-  // Sales channel selects
   [$("wf-sales-channel"), $("sf-channel")].forEach((sel) => {
     sel.innerHTML = `<option value="">— Select —</option>`;
     SALES_CHANNELS.forEach((c) => {
@@ -154,7 +189,6 @@ function initStaticControls() {
     });
   });
 
-  // Local Gemini key (never sent to Firestore)
   const savedGemini = localStorage.getItem("wl_gemini_api_key") || "";
   if (savedGemini) $("set-gemini-key").value = savedGemini;
 }
@@ -190,7 +224,7 @@ onAuthStateChanged(auth, async (user) => {
   }
 
   if (user.email?.toLowerCase() !== OWNER_EMAIL.toLowerCase()) {
-    $("auth-error").textContent = `Access denied for ${user.email}. This workspace is restricted to ${OWNER_EMAIL}.`;
+    $("auth-error").textContent = `Access denied for ${user.email}. Restricted to ${OWNER_EMAIL}.`;
     $("auth-error").classList.remove("hidden");
     await signOut(auth);
     return;
@@ -206,7 +240,7 @@ onAuthStateChanged(auth, async (user) => {
   checkDeepLinkHash();
 });
 
-// ==================== FIRESTORE DATA LOADING ====================
+// ==================== FIRESTORE LOAD ====================
 async function loadAllData() {
   try {
     const [watchSnap, partSnap, setSnap] = await Promise.all([
@@ -224,10 +258,6 @@ async function loadAllData() {
     syncSettingsUI();
     refreshDynamicFilterOptions();
     renderAll();
-
-    if (state.watches.length === 0) {
-      toast("Signed in! Go to 'Import & Settings' to import Watch List.zip or add your first watch.", "info");
-    }
   } catch (err) {
     console.error("Load error:", err);
     toast(`Could not load Firestore data: ${err.message}`, "error");
@@ -249,38 +279,16 @@ function syncSettingsUI() {
   }
 }
 
-// Fetch live daily FX rates (JPY, GBP, MYR -> HKD) cached for 6 hours in localStorage
-const FX_CACHE_KEY = "wl_live_fx_hkd_v1";
-const FX_FALLBACKS = { HKD: 1, JPY: 0.052, GBP: 10.0, MYR: 1.75, USD: 7.78 };
-
-async function getLiveFxToHKD(currency = "JPY", forceRefresh = false) {
-  const curr = String(currency || "JPY").toUpperCase();
-  if (curr === "HKD") return 1;
-
-  try {
-    if (!forceRefresh) {
-      const cached = JSON.parse(localStorage.getItem(FX_CACHE_KEY) || "null");
-      if (cached && cached.rates && Date.now() - cached.fetchedAt < 6 * 60 * 60 * 1000) {
-        if (cached.rates[curr]) return Number((1 / cached.rates[curr]).toFixed(5));
-      }
-    }
-    const res = await fetch("https://open.er-api.com/v6/latest/HKD");
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (data?.result === "success" && data?.rates) {
-      localStorage.setItem(FX_CACHE_KEY, JSON.stringify({ fetchedAt: Date.now(), rates: data.rates }));
-      if (data.rates[curr]) return Number((1 / data.rates[curr]).toFixed(5));
-    }
-  } catch (err) {
-    console.warn("Live FX fetch failed, using fallback:", err);
-  }
-  return FX_FALLBACKS[curr] || 0.052;
+function getSortedBatchList() {
+  return [...new Set(state.watches.map((w) => String(w.batchId || "").trim()).filter(Boolean))].sort(
+    (a, b) => parseBatchSortKey(b) - parseBatchSortKey(a)
+  );
 }
 
 function refreshDynamicFilterOptions() {
-  // Unique Batches sorted descending
-  const batches = [...new Set(state.watches.map((w) => String(w.batchId || "").trim()).filter(Boolean))]
-    .sort((a, b) => parseBatchSortKey(b) - parseBatchSortKey(a));
+  const batches = getSortedBatchList();
+  const latestBatch = batches[0] || "";
+  $("hero-latest-batch").textContent = latestBatch ? `Latest Batch: #${latestBatch}` : "No batches yet";
 
   const batchSel = $("wl-filter-batch");
   const curBatch = batchSel.value;
@@ -291,7 +299,6 @@ function refreshDynamicFilterOptions() {
   });
   batchSel.value = curBatch;
 
-  // Label batch selector & Batch Split selector
   const labelSel = $("label-batch-select");
   const bsSel = $("bs-batch");
   const curLabelBatch = labelSel.value;
@@ -304,12 +311,10 @@ function refreshDynamicFilterOptions() {
   });
   if (curLabelBatch) labelSel.value = curLabelBatch;
 
-  // Datalist for batches & models
   $("datalist-batches").innerHTML = batches.map((b) => `<option value="${escHtml(b)}"></option>`).join("");
   const models = [...new Set(state.watches.map((w) => (w.model || "").trim()).filter(Boolean))].sort();
   $("datalist-models").innerHTML = models.map((m) => `<option value="${escHtml(m)}"></option>`).join("");
 
-  // Unique Proxies for Watch List
   const proxies = [...new Set(state.watches.map((w) => (w.proxyService || "").trim()).filter(Boolean))].sort();
   const proxySel = $("wl-filter-proxy");
   const curProxy = proxySel.value;
@@ -317,7 +322,6 @@ function refreshDynamicFilterOptions() {
   proxies.forEach((p) => proxySel.insertAdjacentHTML("beforeend", `<option value="${escHtml(p)}">${escHtml(p)}</option>`));
   proxySel.value = curProxy;
 
-  // Unique Proxies for Parts
   const partProxies = [...new Set(state.parts.map((p) => (p.proxyService || "").trim()).filter(Boolean))].sort();
   const ppSel = $("parts-filter-proxy");
   const curPP = ppSel.value;
@@ -325,7 +329,6 @@ function refreshDynamicFilterOptions() {
   partProxies.forEach((p) => ppSel.insertAdjacentHTML("beforeend", `<option value="${escHtml(p)}">${escHtml(p)}</option>`));
   ppSel.value = curPP;
 
-  // Nav badges
   $("badge-watches").textContent = state.watches.length;
   $("badge-parts").textContent = state.parts.length;
   $("badge-labels").textContent = state.labelQueue.length;
@@ -347,13 +350,15 @@ function getFilteredWatches() {
       const hay = [
         w.model,
         w.rawModel,
+        w.orderId,
+        w.cellNote,
+        w.labelNotes,
         `#${w.batchId}`,
         w.batchId,
         w.proxyService,
         w.location,
         w.modNote,
         w.notes,
-        w.labelNotes,
         w.itemGrade,
         w.lifecycleStatus,
         ...(w.conditions || [])
@@ -372,7 +377,7 @@ function getFilteredWatches() {
       case "date-asc":
         return (a.purchaseDate || "").localeCompare(b.purchaseDate || "") || (a.sortOrder || 0) - (b.sortOrder || 0);
       case "batch-desc":
-        return parseBatchSortKey(b.batchId) - parseBatchSortKey(a.batchId) || (b.sortOrder || 0) - (a.sortOrder || 0);
+        return parseBatchSortKey(b.batchId) - parseBatchSortKey(a.batchId) || (a.sortOrder || 0) - (b.sortOrder || 0);
       case "cost-desc":
         return (Number(b.totalCost) || 0) - (Number(a.totalCost) || 0);
       case "cost-asc":
@@ -399,33 +404,178 @@ function renderWatchKPIs(filtered) {
   const netProfit = sold.reduce((s, w) => s + (Number(w.netProfit) || (Number(w.salesPrice) || 0) - (Number(w.totalCost) || 0)), 0);
   const unsoldCost = totalCost - soldCost;
   const roi = soldCost > 0 ? (netProfit / soldCost) * 100 : 0;
+  const needsRepair = unsold.filter((w) =>
+    (w.conditions || []).some((c) => /No Bezel|Bezel Broken|Cannot Power On|Faded LCD/i.test(c))
+  ).length;
 
   $("watch-kpis").innerHTML = `
     <div class="kpi-card">
-      <div class="kpi-label">Watches Shown</div>
-      <div class="kpi-value">${filtered.length}</div>
-      <div class="kpi-sub">${unsold.length} in stock · ${sold.length} sold</div>
+      <div class="kpi-icon blue">⌚</div>
+      <div class="kpi-content">
+        <div class="kpi-label">Watches Shown</div>
+        <div class="kpi-value">${filtered.length}</div>
+        <div class="kpi-sub">${unsold.length} in stock · ${sold.length} sold</div>
+      </div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Total Invested</div>
-      <div class="kpi-value">${formatHKD(totalCost)}</div>
-      <div class="kpi-sub">Avg ${formatHKD(filtered.length ? totalCost / filtered.length : 0)} / watch</div>
+      <div class="kpi-icon amber">💰</div>
+      <div class="kpi-content">
+        <div class="kpi-label">Total Invested</div>
+        <div class="kpi-value">${formatHKD(totalCost)}</div>
+        <div class="kpi-sub">Avg ${formatHKD(filtered.length ? totalCost / filtered.length : 0)} / watch</div>
+      </div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Unsold Inventory</div>
-      <div class="kpi-value">${formatHKD(unsoldCost)}</div>
-      <div class="kpi-sub">${unsold.length} watches held</div>
+      <div class="kpi-icon teal">📦</div>
+      <div class="kpi-content">
+        <div class="kpi-label">Unsold Inventory</div>
+        <div class="kpi-value">${formatHKD(unsoldCost)}</div>
+        <div class="kpi-sub">${unsold.length} watches held</div>
+      </div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Sales Revenue</div>
-      <div class="kpi-value">${formatHKD(salesRev)}</div>
-      <div class="kpi-sub">${sold.length} watches sold</div>
+      <div class="kpi-icon green">📈</div>
+      <div class="kpi-content">
+        <div class="kpi-label">Sales &amp; Net Profit</div>
+        <div class="kpi-value profit">${formatHKD(netProfit)}</div>
+        <div class="kpi-sub">Rev ${formatHKD(salesRev)} · ${roi.toFixed(1)}% ROI</div>
+      </div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Realized Net Profit</div>
-      <div class="kpi-value ${netProfit >= 0 ? "profit" : ""}">${formatHKD(netProfit)}</div>
-      <div class="kpi-sub">${roi.toFixed(1)}% avg ROI on sold</div>
+      <div class="kpi-icon rose">🔧</div>
+      <div class="kpi-content">
+        <div class="kpi-label">Restoration Queue</div>
+        <div class="kpi-value">${needsRepair}</div>
+        <div class="kpi-sub">Need bezel / LCD / repair</div>
+      </div>
     </div>
+  `;
+}
+
+function renderWatchRowHTML(w, inQueueSet) {
+  const isSold = w.lifecycleStatus === "Sold";
+  const thumb = w.photoUrl ? getPhotoUrl(w.photoUrl, "thumb") : "";
+  const full = w.photoUrl ? getPhotoUrl(w.photoUrl, "full") : "";
+  const condChips = (w.conditions || [])
+    .map((c) => `<span class="chip chip-${getTagColor(c)}">${escHtml(c)}</span>`)
+    .join("");
+  const proxyHTML = w.proxyUrl
+    ? `<a href="${escHtml(w.proxyUrl)}" target="_blank" rel="noopener">${escHtml(w.proxyService || "Link")} ↗</a>`
+    : escHtml(w.proxyService || "—");
+  const profitVal = isSold
+    ? w.netProfit != null
+      ? Number(w.netProfit)
+      : round2((Number(w.salesPrice) || 0) - (Number(w.totalCost) || 0))
+    : null;
+  const queued = inQueueSet.has(w.id);
+
+  const noteText = (w.labelNotes || w.cellNote || "").trim();
+  const statusOptions = LIFECYCLE_STATUSES.map(
+    (s) => `<option value="${escHtml(s.value)}" ${w.lifecycleStatus === s.value ? "selected" : ""}>${escHtml(s.label)}</option>`
+  ).join("");
+
+  return `
+    <tr class="${isSold ? "row-sold" : ""}" data-watch-row="${escHtml(w.id)}">
+      <td><span class="batch-pill">${w.batchId ? "#" + escHtml(w.batchId) : "—"}</span></td>
+      <td>
+        ${
+          thumb
+            ? `<img class="watch-thumb" src="${escHtml(thumb)}" data-full="${escHtml(full)}" data-caption="${escHtml(w.model)}" data-sub="#${escHtml(w.batchId || "—")} · ${escHtml(formatHKD(w.totalCost))}" alt="${escHtml(w.model)}" loading="lazy" />`
+            : `<div class="watch-thumb-empty">No<br/>Img</div>`
+        }
+      </td>
+      <td>
+        <div>
+          <span class="inline-cell model-cell-title" data-inline-edit="model" data-id="${escHtml(w.id)}" title="Click to edit model inline">${escHtml(w.model)}</span>
+          ${w.modelUrl ? `<a href="${escHtml(w.modelUrl)}" target="_blank" rel="noopener" style="font-size:11px; margin-left:3px;">↗</a>` : ""}
+        </div>
+        <div class="model-cell-meta">
+          ${
+            w.orderId
+              ? `<span class="order-id-pill inline-cell" data-inline-edit="orderId" data-id="${escHtml(w.id)}" title="Order / Auction ID — click to edit">${escHtml(w.orderId)}</span>`
+              : `<span class="inline-cell" data-inline-edit="orderId" data-id="${escHtml(w.id)}" style="font-size:10px; color:var(--ink-muted);">+ Order ID</span>`
+          }
+          ${w.location ? `<span class="loc-badge">@${escHtml(w.location)}</span>` : ""}
+          ${w.modNote ? `<span class="mod-badge">${escHtml(w.modNote)}</span>` : ""}
+        </div>
+        ${
+          noteText
+            ? `<div class="note-preview inline-cell" data-inline-edit="labelNotes" data-id="${escHtml(w.id)}" title="Cell Note / Label Remarks — click to edit">${escHtml(noteText)}</div>`
+            : `<div class="inline-cell" data-inline-edit="labelNotes" data-id="${escHtml(w.id)}" style="font-size:10.5px; color:var(--ink-muted); margin-top:2px;">+ Add note/remark</div>`
+        }
+      </td>
+      <td>
+        <div style="font-size:11px; font-weight:700; color:var(--ink-secondary); margin-bottom:3px;">${escHtml(w.itemGrade || "Pre-Owned")}</div>
+        <div class="chips-wrap inline-cell" data-open-chips="${escHtml(w.id)}" title="Click to toggle condition chips">
+          ${condChips || `<span style="color:var(--ink-muted); font-size:11px;">+ Chips</span>`}
+        </div>
+      </td>
+      <td>
+        <div class="mono" style="font-size:11.5px;">${escHtml(formatDateDisplay(w.purchaseDate))}</div>
+        <div style="font-size:11.5px; margin-top:2px;">${proxyHTML}</div>
+      </td>
+      <td class="col-num">
+        <span class="inline-cell" data-inline-edit="foreignPrice" data-type="num" data-id="${escHtml(w.id)}" title="Click to edit original foreign price (recalculates Ex.Rate)">
+          ${w.foreignPrice ? escHtml(formatForeign(w.foreignPrice, w.foreignCurrency || "JPY")) : w.weightGrams || "—"}
+        </span>
+      </td>
+      <td class="col-num">
+        <span class="inline-cell" data-inline-edit="unitPriceHKD" data-type="num" data-id="${escHtml(w.id)}" title="Click to edit actual paid HK$ (auto-calculates Ex.Rate = HK$/Foreign)">
+          ${fmtShortMoney(w.unitPriceHKD)}
+        </span>
+      </td>
+      <td class="col-num" style="font-size:11.5px; color:var(--ink-secondary);">
+        ${w.fxRate ? Number(w.fxRate).toFixed(5) : "—"}
+      </td>
+      <td class="col-num" style="font-size:12px;">
+        <span class="inline-cell" data-inline-edit="serviceFee" data-type="num" data-id="${escHtml(w.id)}" title="Click to edit Service Fee">
+          ${fmtShortMoney(w.serviceFee, w.serviceFeeCurrency || "HKD")}
+        </span>
+      </td>
+      <td class="col-num" style="font-size:12px;">
+        <span class="inline-cell" data-inline-edit="tax" data-type="num" data-id="${escHtml(w.id)}" title="Click to edit Tax">
+          ${fmtShortMoney(w.tax, w.taxCurrency || "HKD")}
+        </span>
+      </td>
+      <td class="col-num" style="font-size:12px;">
+        <span class="inline-cell" data-inline-edit="localShipping" data-type="num" data-id="${escHtml(w.id)}" title="Click to edit Local Shipping">
+          ${fmtShortMoney(w.localShipping, w.localShippingCurrency || "HKD")}
+        </span>
+      </td>
+      <td class="col-num" style="font-size:12px;">
+        <span class="inline-cell" data-inline-edit="intlShipping" data-type="num" data-id="${escHtml(w.id)}" title="Click to edit Intl Shipping">
+          ${fmtShortMoney(w.intlShipping)}
+        </span>
+      </td>
+      <td class="col-num" style="font-size:12px; color:var(--profit);">
+        <span class="inline-cell" data-inline-edit="discount" data-type="num" data-id="${escHtml(w.id)}" title="Click to edit Discount">
+          ${Number(w.discount) ? "-" + fmtShortMoney(w.discount, w.discountCurrency || "HKD") : "—"}
+        </span>
+      </td>
+      <td class="col-num" style="font-weight:800;">${formatHKD(w.totalCost)}</td>
+      <td>
+        <select class="inline-select chip chip-${(LIFECYCLE_STATUSES.find((s) => s.value === w.lifecycleStatus)?.color) || "green"}" data-inline-status="${escHtml(w.id)}">
+          ${statusOptions}
+        </select>
+      </td>
+      <td class="col-num">
+        <span class="inline-cell" data-inline-edit="salesPrice" data-type="num" data-id="${escHtml(w.id)}" title="Click to enter/edit Sales Price">
+          ${isSold ? formatHKD(w.salesPrice) : "—"}
+        </span>
+        ${
+          isSold
+            ? `<div class="${profitVal >= 0 ? "profit-pos" : "profit-neg"}" style="font-size:11.5px;">${profitVal >= 0 ? "+" : ""}${formatHKD(profitVal)}</div>`
+            : ""
+        }
+      </td>
+      <td>
+        <div class="row-actions">
+          ${!isSold ? `<button class="icon-btn" data-sell-watch="${escHtml(w.id)}" title="Mark as Sold" type="button">$</button>` : ""}
+          <button class="icon-btn ${queued ? "in-queue" : ""}" data-toggle-label="${escHtml(w.id)}" title="${queued ? "Remove from Print Labels" : "Add to Print Labels"}" type="button">🖨</button>
+          <button class="icon-btn" data-edit-watch="${escHtml(w.id)}" title="Full Edit Modal" type="button">✎</button>
+        </div>
+      </td>
+    </tr>
   `;
 }
 
@@ -450,79 +600,61 @@ function renderWatchesView() {
     $("wl-grid-shell").classList.add("hidden");
 
     if (!pageItems.length) {
-      $("wl-tbody").innerHTML = `<tr><td colspan="10"><div class="empty-state" style="border:none;">No watches match your filters. Try clearing search or import your <code>Watch List.zip</code> in <strong>Import &amp; Settings</strong>.</div></td></tr>`;
-    } else {
-      $("wl-tbody").innerHTML = pageItems
-        .map((w) => {
-          const isSold = w.lifecycleStatus === "Sold";
-          const thumb = w.photoUrl ? getPhotoUrl(w.photoUrl, "thumb") : "";
-          const full = w.photoUrl ? getPhotoUrl(w.photoUrl, "full") : "";
-          const condChips = (w.conditions || [])
-            .map((c) => `<span class="chip chip-${getTagColor(c)}">${escHtml(c)}</span>`)
-            .join("");
-          const proxyHTML = w.proxyUrl
-            ? `<a href="${escHtml(w.proxyUrl)}" target="_blank" rel="noopener">${escHtml(w.proxyService || "Link")} ↗</a>`
-            : escHtml(w.proxyService || "—");
-          const modelHTML = w.modelUrl
-            ? `<a href="${escHtml(w.modelUrl)}" target="_blank" rel="noopener" class="model-cell-title">${escHtml(w.model)} ↗</a>`
-            : `<span class="model-cell-title">${escHtml(w.model)}</span>`;
-          const profitVal = isSold ? (w.netProfit != null ? Number(w.netProfit) : round2((Number(w.salesPrice) || 0) - (Number(w.totalCost) || 0))) : null;
-          const queued = inQueueSet.has(w.id);
+      $("wl-tbody").innerHTML = `<tr><td colspan="17"><div class="empty-state" style="border:none;">No watches match your filters. Try clearing search or import your <code>Watch List.zip</code> in <strong>Import &amp; Settings</strong>.</div></td></tr>`;
+    } else if (state.groupByBatch) {
+      // Group visible items by Batch ID with collapsible styled separator bars (like user's Week 48 sample!)
+      const groups = [];
+      const byBatchKey = new Map();
+      for (const w of pageItems) {
+        const key = String(w.batchId || "Unassigned").trim() || "Unassigned";
+        if (!byBatchKey.has(key)) {
+          const g = { batchId: key, items: [] };
+          byBatchKey.set(key, g);
+          groups.push(g);
+        }
+        byBatchKey.get(key).items.push(w);
+      }
 
-          return `
-            <tr class="${isSold ? "row-sold" : ""}">
-              <td><span class="batch-pill">${w.batchId ? "#" + escHtml(w.batchId) : "—"}</span></td>
-              <td>
-                ${
-                  thumb
-                    ? `<img class="watch-thumb" src="${escHtml(thumb)}" data-full="${escHtml(full)}" data-caption="${escHtml(w.model)}" data-sub="#${escHtml(w.batchId || "—")} · ${escHtml(formatHKD(w.totalCost))}" alt="${escHtml(w.model)}" loading="lazy" />`
-                    : `<div class="watch-thumb-empty">No<br/>Photo</div>`
-                }
-              </td>
-              <td>
-                <div>${modelHTML}</div>
-                <div class="model-cell-meta">
-                  ${w.location ? `<span class="loc-badge">@${escHtml(w.location)}</span>` : ""}
-                  ${w.modNote ? `<span class="mod-badge">${escHtml(w.modNote)}</span>` : ""}
-                  ${w.notes ? `<span style="font-size:11.5px; color:var(--ink-secondary);">${escHtml(w.notes)}</span>` : ""}
+      const htmlParts = [];
+      for (const g of groups) {
+        const allInBatch = state.watches.filter((x) => (String(x.batchId || "Unassigned").trim() || "Unassigned") === g.batchId);
+        const batchCost = allInBatch.reduce((s, x) => s + (Number(x.totalCost) || 0), 0);
+        const batchSold = allInBatch.filter((x) => x.lifecycleStatus === "Sold").length;
+        const primaryProxy = g.items[0]?.proxyService || "";
+        const latestDate = g.items.map((x) => x.purchaseDate).filter(Boolean).sort().pop() || "";
+        const isCollapsed = state.collapsedBatches.has(g.batchId);
+
+        htmlParts.push(`
+          <tr class="batch-group-row ${isCollapsed ? "collapsed" : ""}" data-batch-group="${escHtml(g.batchId)}">
+            <td colspan="17">
+              <div class="batch-group-inner">
+                <div class="batch-group-left" data-toggle-batch="${escHtml(g.batchId)}">
+                  <span class="batch-chevron">▼</span>
+                  <span>📦 Batch #${escHtml(g.batchId)}${latestDate ? ` (${formatDateDisplay(latestDate)})` : ""}</span>
+                  <span class="batch-count-pill">Total Watches: ${allInBatch.length}</span>
+                  ${primaryProxy ? `<span class="batch-meta-pill">${escHtml(primaryProxy)}</span>` : ""}
+                  <span class="batch-meta-pill">Cost: ${formatHKD(batchCost)}</span>
+                  ${batchSold ? `<span class="batch-meta-pill" style="color:var(--profit);">Sold: ${batchSold}</span>` : ""}
                 </div>
-              </td>
-              <td>
-                <div style="font-size:11.5px; font-weight:700; color:var(--ink-secondary); margin-bottom:3px;">${escHtml(w.itemGrade || "Pre-Owned")}</div>
-                <div class="chips-wrap">${condChips || `<span style="color:var(--ink-muted); font-size:11.5px;">—</span>`}</div>
-              </td>
-              <td>
-                <div class="mono" style="font-size:12px;">${escHtml(formatDateDisplay(w.purchaseDate))}</div>
-                <div style="font-size:12px; margin-top:2px;">${proxyHTML}</div>
-              </td>
-              <td class="col-num">
-                <div>${w.foreignPrice ? escHtml(formatForeign(w.foreignPrice, w.foreignCurrency || "JPY")) : w.weightGrams || "—"}</div>
-                <div style="font-size:11px; color:var(--ink-muted);">${w.fxRate ? Number(w.fxRate).toFixed(5) : ""}</div>
-              </td>
-              <td class="col-num" style="font-weight:700;">${formatHKD(w.totalCost)}</td>
-              <td>${statusChipHTML(w.lifecycleStatus)}</td>
-              <td class="col-num">
-                ${
-                  isSold
-                    ? `<div>${formatHKD(w.salesPrice)}</div><div class="${profitVal >= 0 ? "profit-pos" : "profit-neg"}" style="font-size:12px;">${profitVal >= 0 ? "+" : ""}${formatHKD(profitVal)}</div>`
-                    : `<span style="color:var(--ink-muted);">—</span>`
-                }
-              </td>
-              <td>
-                <div class="row-actions">
-                  ${
-                    !isSold
-                      ? `<button class="icon-btn" data-sell-watch="${escHtml(w.id)}" title="Mark as Sold" type="button">$</button>`
-                      : ""
-                  }
-                  <button class="icon-btn ${queued ? "in-queue" : ""}" data-toggle-label="${escHtml(w.id)}" title="${queued ? "Remove from Print Labels" : "Add to Print Labels"}" type="button">🖨</button>
-                  <button class="icon-btn" data-edit-watch="${escHtml(w.id)}" title="Edit Watch" type="button">✎</button>
+                <div class="batch-group-actions">
+                  <button class="btn btn-xs" type="button" data-batch-print="${escHtml(g.batchId)}">🖨 Print #${escHtml(g.batchId)}</button>
+                  <button class="btn btn-xs" type="button" data-batch-split="${escHtml(g.batchId)}">✈ Split Ship</button>
+                  <button class="btn btn-xs" type="button" data-batch-add="${escHtml(g.batchId)}">+ Add to #${escHtml(g.batchId)}</button>
                 </div>
-              </td>
-            </tr>
-          `;
-        })
-        .join("");
+              </div>
+            </td>
+          </tr>
+        `);
+
+        if (!isCollapsed) {
+          for (const w of g.items) {
+            htmlParts.push(renderWatchRowHTML(w, inQueueSet));
+          }
+        }
+      }
+      $("wl-tbody").innerHTML = htmlParts.join("");
+    } else {
+      $("wl-tbody").innerHTML = pageItems.map((w) => renderWatchRowHTML(w, inQueueSet)).join("");
     }
     renderPagination($("wl-pagination"), filtered.length, totalPages);
   } else {
@@ -541,7 +673,11 @@ function renderWatchesView() {
             .slice(0, 4)
             .map((c) => `<span class="chip chip-${getTagColor(c)}">${escHtml(c)}</span>`)
             .join("");
-          const profitVal = isSold ? (w.netProfit != null ? Number(w.netProfit) : round2((Number(w.salesPrice) || 0) - (Number(w.totalCost) || 0))) : null;
+          const profitVal = isSold
+            ? w.netProfit != null
+              ? Number(w.netProfit)
+              : round2((Number(w.salesPrice) || 0) - (Number(w.totalCost) || 0))
+            : null;
           const queued = inQueueSet.has(w.id);
 
           return `
@@ -565,9 +701,11 @@ function renderWatchesView() {
                   </div>
                 </div>
                 <div class="model-cell-meta">
+                  ${w.orderId ? `<span class="order-id-pill">${escHtml(w.orderId)}</span>` : ""}
                   ${w.location ? `<span class="loc-badge">@${escHtml(w.location)}</span>` : ""}
                   ${w.modNote ? `<span class="mod-badge">${escHtml(w.modNote)}</span>` : ""}
                 </div>
+                ${w.labelNotes ? `<div class="note-preview">${escHtml(w.labelNotes)}</div>` : ""}
                 <div class="chips-wrap">${condChips}</div>
               </div>
               <div class="watch-card-footer">
@@ -604,6 +742,275 @@ function renderPagination(el, total, totalPages) {
   `;
 }
 
+// ==================== EXCEL-LIKE FAST INLINE CELL EDITING ====================
+function startInlineEdit(cellEl) {
+  if (cellEl.querySelector("input, textarea")) return;
+  const watchId = cellEl.dataset.id;
+  const field = cellEl.dataset.inlineEdit;
+  const isNum = cellEl.dataset.type === "num";
+  const w = state.watches.find((x) => x.id === watchId);
+  if (!w) return;
+
+  const currentVal = w[field] ?? "";
+  const isMultiline = field === "labelNotes";
+
+  const editor = document.createElement(isMultiline ? "textarea" : "input");
+  editor.className = `inline-input ${isNum ? "num" : ""}`;
+  if (!isMultiline) editor.type = isNum ? "number" : "text";
+  if (isNum) editor.step = "any";
+  if (isMultiline) editor.rows = 3;
+  editor.value = isNum && Number(currentVal) === 0 ? "" : String(currentVal);
+
+  const originalHTML = cellEl.innerHTML;
+  cellEl.innerHTML = "";
+  cellEl.appendChild(editor);
+  editor.focus();
+  if (!isMultiline) editor.select();
+
+  let finished = false;
+  const cancel = () => {
+    if (finished) return;
+    finished = true;
+    cellEl.innerHTML = originalHTML;
+  };
+
+  const commit = async () => {
+    if (finished) return;
+    finished = true;
+    const rawVal = editor.value.trim();
+    const newVal = isNum ? (rawVal === "" ? 0 : parseFloat(rawVal) || 0) : rawVal;
+
+    if (newVal === (isNum ? Number(currentVal) || 0 : String(currentVal))) {
+      cellEl.innerHTML = originalHTML;
+      return;
+    }
+
+    const updated = { ...w, [field]: newVal, useManualTotal: false };
+    const patch = { [field]: newVal };
+
+    if (field === "labelNotes") {
+      patch.cellNote = newVal;
+    }
+
+    // Recalculate Ex.Rate = Unit HK$ / Foreign Price, Total Cost & Net Profit automatically!
+    if (
+      ["foreignPrice", "unitPriceHKD", "serviceFee", "tax", "localShipping", "intlShipping", "discount", "salesPrice"].includes(field)
+    ) {
+      if (field === "salesPrice" && newVal > 0 && updated.lifecycleStatus !== "Sold") {
+        updated.lifecycleStatus = "Sold";
+        patch.lifecycleStatus = "Sold";
+        if (!updated.soldDate) patch.soldDate = todayISO();
+      }
+      const calc = computeWatchCosts(updated);
+      patch.fxRate = calc.fxRate;
+      patch.unitPriceHKD = calc.unitPriceHKD;
+      patch.totalCost = calc.totalCost;
+      patch.useManualTotal = false;
+      patch.netProfit = calc.netProfit;
+    }
+
+    try {
+      await updateDoc(doc(db, "watches", watchId), patch);
+      Object.assign(w, patch);
+      renderWatchesView();
+      const row = document.querySelector(`[data-watch-row="${watchId}"] [data-inline-edit="${field}"]`);
+      if (row) {
+        row.classList.add("saved-flash");
+        setTimeout(() => row.classList.remove("saved-flash"), 700);
+      }
+      toast(`Saved ${w.model}`, "success");
+    } catch (err) {
+      toast(`Save failed: ${err.message}`, "error");
+      cellEl.innerHTML = originalHTML;
+    }
+  };
+
+  editor.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      cancel();
+    } else if (e.key === "Enter" && (!isMultiline || e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      commit();
+    }
+  });
+  editor.addEventListener("blur", commit);
+}
+
+// Inline Condition Chips Popover
+function openChipPopover(watchId, anchorEl) {
+  const w = state.watches.find((x) => x.id === watchId);
+  if (!w) return;
+  state.popoverWatchId = watchId;
+  state.popoverConditions = new Set(w.conditions || []);
+
+  document.querySelectorAll("#chip-popover-list [data-cond-tag]").forEach((btn) => {
+    btn.classList.toggle("selected", state.popoverConditions.has(btn.dataset.condTag));
+  });
+
+  const pop = $("chip-popover");
+  pop.classList.remove("hidden");
+  const rect = anchorEl.getBoundingClientRect();
+  let left = rect.left;
+  let top = rect.bottom + 6;
+  if (left + 350 > window.innerWidth) left = window.innerWidth - 360;
+  if (top + 260 > window.innerHeight) top = Math.max(12, rect.top - 250);
+  pop.style.left = `${Math.max(10, left)}px`;
+  pop.style.top = `${top}px`;
+}
+
+// ==================== BULK BATCH IMPORT (10-20 WATCHES) ====================
+function openBulkModal() {
+  const maxBatch = Math.max(0, ...state.watches.map((w) => parseBatchSortKey(w.batchId)));
+  $("bk-batch").value = maxBatch > 0 ? String(Math.floor(maxBatch) + 1) : "1";
+  $("bk-date").value = todayISO();
+  $("bk-intl-total").value = "";
+  $("bk-status-msg").textContent = "";
+  renderBulkStagingTable();
+  openModal("bulk-modal");
+}
+
+function recalculateBulkIntlSplit() {
+  const totalIntl = parseFloat($("bk-intl-total").value) || 0;
+  const mode = $("bk-split-mode").value;
+  if (!state.bulkRows.length) return;
+
+  const totalWt = state.bulkRows.reduce((s, r) => s + (Number(r.weightKg) || 0), 0);
+  state.bulkRows.forEach((r) => {
+    if (totalIntl > 0) {
+      if (mode === "weight" && totalWt > 0 && Number(r.weightKg) > 0) {
+        r.intlShipping = round2((Number(r.weightKg) / totalWt) * totalIntl);
+      } else {
+        r.intlShipping = round2(totalIntl / state.bulkRows.length);
+      }
+    } else {
+      r.intlShipping = 0;
+    }
+    recalcSingleBulkRow(r);
+  });
+  renderBulkStagingTable();
+}
+
+function recalcSingleBulkRow(r) {
+  const hkd = Number(r.unitPriceHKD) || 0;
+  const jpy = Number(r.foreignPrice) || 0;
+  r.fxRate = hkd > 0 && jpy > 0 ? round5(hkd / jpy) : 0;
+  r.totalCost = round2(
+    hkd + (Number(r.serviceFee) || 0) + (Number(r.tax) || 0) + (Number(r.localShipping) || 0) + (Number(r.intlShipping) || 0) - Math.abs(Number(r.discount) || 0)
+  );
+}
+
+function renderBulkStagingTable() {
+  const tbody = $("bk-tbody");
+  if (!state.bulkRows.length) {
+    tbody.innerHTML = `<tr><td colspan="16" style="text-align:center; padding:24px; color:var(--ink-muted);">Paste a Funbid table (Ctrl+V above) or upload a screenshot/PDF to load 10–20 watches at once.</td></tr>`;
+    $("bk-totals").textContent = "0 watches staged";
+    return;
+  }
+
+  let sumHKD = 0;
+  tbody.innerHTML = state.bulkRows
+    .map((r, idx) => {
+      recalcSingleBulkRow(r);
+      sumHKD += r.totalCost;
+      return `
+        <tr data-bk-idx="${idx}">
+          <td class="mono">${idx + 1}</td>
+          <td>${r.photoUrl ? `<img src="${escHtml(r.photoUrl)}" style="width:36px; height:36px; object-fit:contain; border-radius:4px; background:#fff;" />` : "—"}</td>
+          <td><input type="text" data-bk-field="model" value="${escHtml(r.model)}" placeholder="e.g. DW-6300-1A" list="datalist-models" /></td>
+          <td><input type="text" data-bk-field="orderId" value="${escHtml(r.orderId)}" placeholder="t1219..." /></td>
+          <td><input type="number" step="0.001" class="num" data-bk-field="weightKg" value="${r.weightKg || ""}" /></td>
+          <td><input type="number" step="1" class="num" data-bk-field="foreignPrice" value="${r.foreignPrice || ""}" /></td>
+          <td><input type="number" step="0.01" class="num" data-bk-field="unitPriceHKD" value="${r.unitPriceHKD || ""}" /></td>
+          <td class="col-num mono" style="font-size:11.5px; color:var(--ink-secondary);">${r.fxRate ? r.fxRate.toFixed(5) : "—"}</td>
+          <td><input type="number" step="0.01" class="num" data-bk-field="serviceFee" value="${r.serviceFee || ""}" /></td>
+          <td><input type="number" step="0.01" class="num" data-bk-field="tax" value="${r.tax || ""}" /></td>
+          <td><input type="number" step="0.01" class="num" data-bk-field="localShipping" value="${r.localShipping || ""}" /></td>
+          <td><input type="number" step="0.01" class="num" data-bk-field="intlShipping" value="${r.intlShipping || ""}" /></td>
+          <td><input type="number" step="0.01" class="num" data-bk-field="discount" value="${r.discount || ""}" /></td>
+          <td class="col-num mono" style="font-weight:700;">${formatHKD(r.totalCost)}</td>
+          <td><input type="text" data-bk-field="labelNotes" value="${escHtml(r.labelNotes)}" placeholder="Notes / defects" /></td>
+          <td><button type="button" class="btn btn-ghost btn-xs" data-bk-del="${idx}">✕</button></td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  $("bk-totals").textContent = `${state.bulkRows.length} watches staged · Total Batch Cost: ${formatHKD(sumHKD)}`;
+}
+
+async function handleBulkCommit() {
+  if (!state.bulkRows.length) return toast("Add or extract at least 1 watch first.", "error");
+  const batchId = $("bk-batch").value.trim().replace(/^#/, "");
+  if (!batchId) return toast("Please enter a Target Batch ID #.", "error");
+
+  const proxyService = $("bk-proxy").value || "Funbid (Yahoo)";
+  const purchaseDate = $("bk-date").value || todayISO();
+  const lifecycleStatus = $("bk-status").value || "In Transit";
+  const maxSort = Math.max(0, ...state.watches.map((w) => Number(w.sortOrder) || 0));
+
+  try {
+    const batch = writeBatch(db);
+    const created = [];
+
+    state.bulkRows.forEach((r, idx) => {
+      recalcSingleBulkRow(r);
+      const id = `w_${Date.now()}_${idx}`;
+      const docObj = {
+        id,
+        sortOrder: maxSort + idx + 1,
+        batchId,
+        photoUrl: r.photoUrl || "",
+        model: (r.model || "").trim() || r.orderId || `Batch #${batchId} Watch ${idx + 1}`,
+        orderId: r.orderId || "",
+        itemGrade: r.itemGrade || "Pre-Owned",
+        conditions: Array.isArray(r.conditions) ? r.conditions : ["Watch Only", "Used Condition"],
+        location: "",
+        modNote: "",
+        labelNotes: r.labelNotes || "",
+        cellNote: [r.orderId, r.labelNotes].filter(Boolean).join("\n"),
+        purchaseDate,
+        proxyService,
+        proxyUrl: r.proxyUrl || "",
+        weightGrams: r.weightKg ? `${Math.round(r.weightKg * 1000)}g` : "",
+        fxRate: r.fxRate,
+        foreignCurrency: "JPY",
+        foreignPrice: Number(r.foreignPrice) || 0,
+        qty: 1,
+        unitPriceHKD: Number(r.unitPriceHKD) || 0,
+        serviceFee: Number(r.serviceFee) || 0,
+        serviceFeeCurrency: "HKD",
+        tax: Number(r.tax) || 0,
+        taxCurrency: "HKD",
+        localShipping: Number(r.localShipping) || 0,
+        localShippingCurrency: "HKD",
+        intlShipping: Number(r.intlShipping) || 0,
+        discount: Math.abs(Number(r.discount) || 0),
+        discountCurrency: "HKD",
+        totalCost: r.totalCost,
+        useManualTotal: false,
+        lifecycleStatus,
+        salesPrice: 0,
+        netProfit: null,
+        soldDate: "",
+        salesChannel: ""
+      };
+      batch.set(doc(db, "watches", id), docObj);
+      created.push(docObj);
+    });
+
+    await batch.commit();
+    state.watches.push(...created);
+    state.bulkRows = [];
+    closeModal("bulk-modal");
+    refreshDynamicFilterOptions();
+    renderAll();
+    toast(`Successfully added ${created.length} watches to Batch #${batchId}!`, "success");
+  } catch (err) {
+    toast(`Bulk save failed: ${err.message}`, "error");
+  }
+}
+
 // ==================== BAND & BEZEL VIEW ====================
 function renderPartsView() {
   const q = state.partFilters.search.trim().toLowerCase();
@@ -625,14 +1032,14 @@ function renderPartsView() {
   const netProfit = sold.reduce((s, p) => s + (Number(p.netProfit) || (Number(p.salesPrice) || 0) - (Number(p.totalCost) || 0)), 0);
 
   $("parts-kpis").innerHTML = `
-    <div class="kpi-card"><div class="kpi-label">Parts Listed</div><div class="kpi-value">${list.length}</div><div class="kpi-sub">${list.filter((p) => p.status === "In Stock").length} in stock · ${sold.length} sold</div></div>
-    <div class="kpi-card"><div class="kpi-label">Band &amp; Bezel Invested</div><div class="kpi-value">${formatHKD(totalCost)}</div><div class="kpi-sub">Total purchase cost</div></div>
-    <div class="kpi-card"><div class="kpi-label">Parts Sales</div><div class="kpi-value">${formatHKD(salesRev)}</div><div class="kpi-sub">${sold.length} items sold</div></div>
-    <div class="kpi-card"><div class="kpi-label">Parts Profit</div><div class="kpi-value ${netProfit >= 0 ? "profit" : ""}">${formatHKD(netProfit)}</div><div class="kpi-sub">Realized profit</div></div>
+    <div class="kpi-card"><div class="kpi-icon blue">🧩</div><div class="kpi-content"><div class="kpi-label">Parts Listed</div><div class="kpi-value">${list.length}</div><div class="kpi-sub">${list.filter((p) => p.status === "In Stock").length} in stock · ${sold.length} sold</div></div></div>
+    <div class="kpi-card"><div class="kpi-icon amber">💰</div><div class="kpi-content"><div class="kpi-label">Band &amp; Bezel Invested</div><div class="kpi-value">${formatHKD(totalCost)}</div><div class="kpi-sub">Total purchase cost</div></div></div>
+    <div class="kpi-card"><div class="kpi-icon teal">🏷</div><div class="kpi-content"><div class="kpi-label">Parts Sales</div><div class="kpi-value">${formatHKD(salesRev)}</div><div class="kpi-sub">${sold.length} items sold</div></div></div>
+    <div class="kpi-card"><div class="kpi-icon green">📈</div><div class="kpi-content"><div class="kpi-label">Parts Profit</div><div class="kpi-value ${netProfit >= 0 ? "profit" : ""}">${formatHKD(netProfit)}</div><div class="kpi-sub">Realized profit</div></div></div>
   `;
 
   if (!list.length) {
-    $("parts-tbody").innerHTML = `<tr><td colspan="10"><div class="empty-state" style="border:none;">No Band &amp; Bezel records yet. Import <code>Watch List.zip</code> or click <strong>+ Add Band / Bezel</strong>.</div></td></tr>`;
+    $("parts-tbody").innerHTML = `<tr><td colspan="10"><div class="empty-state" style="border:none;">No Band &amp; Bezel records yet.</div></td></tr>`;
     return;
   }
 
@@ -668,33 +1075,37 @@ function renderPartsView() {
           <td class="col-num">
             ${isSold ? `<div>${formatHKD(p.salesPrice)}</div><div class="${profitVal >= 0 ? "profit-pos" : "profit-neg"}" style="font-size:12px;">${formatHKD(profitVal)}</div>` : "—"}
           </td>
-          <td>
-            <div class="row-actions">
-              <button class="icon-btn" data-edit-part="${escHtml(p.id)}" title="Edit Part" type="button">✎</button>
-            </div>
-          </td>
+          <td><div class="row-actions"><button class="icon-btn" data-edit-part="${escHtml(p.id)}" title="Edit Part" type="button">✎</button></div></td>
         </tr>
       `;
     })
     .join("");
 }
 
-// ==================== PRINT LABELS VIEW ====================
+// ==================== PRINT LABELS & ANALYTICS ====================
 function renderLabelsView() {
   const byId = new Map(state.watches.map((w) => [w.id, w]));
   const queuedWatches = state.labelQueue.map((id) => byId.get(id)).filter(Boolean);
   $("badge-labels").textContent = queuedWatches.length;
 
-  const showCost = $("label-opt-cost").checked;
-  const showQr = $("label-opt-qr").checked;
   $("a4-preview-container").innerHTML = renderA4PagesHTML(queuedWatches, {
-    showCost,
-    showQr,
+    showCost: $("label-opt-cost").checked,
+    showQr: $("label-opt-qr").checked,
     editable: true
   });
 }
 
-// ==================== ANALYTICS VIEW ====================
+function loadBatchIntoLabels(batchId) {
+  const items = state.watches
+    .filter((w) => String(w.batchId || "").trim() === String(batchId))
+    .sort((a, c) => (a.sortOrder || 0) - (c.sortOrder || 0));
+  state.labelQueue = items.map((w) => w.id);
+  $("label-batch-select").value = batchId;
+  renderLabelsView();
+  switchTab("labels");
+  toast(`Loaded Batch #${batchId} (${items.length} labels).`, "success");
+}
+
 function renderAnalyticsView() {
   const wCost = state.watches.reduce((s, w) => s + (Number(w.totalCost) || 0), 0);
   const pCost = state.parts.reduce((s, p) => s + (Number(p.totalCost) || 0), 0);
@@ -705,13 +1116,12 @@ function renderAnalyticsView() {
     pSold.reduce((s, p) => s + (Number(p.netProfit) || (Number(p.salesPrice) || 0) - (Number(p.totalCost) || 0)), 0);
 
   $("analytics-kpis").innerHTML = `
-    <div class="kpi-card"><div class="kpi-label">Combined Invested</div><div class="kpi-value">${formatHKD(wCost + pCost)}</div><div class="kpi-sub">Watches ${formatHKD(wCost)} + B&amp;B ${formatHKD(pCost)}</div></div>
-    <div class="kpi-card"><div class="kpi-label">Total Realized Profit</div><div class="kpi-value profit">${formatHKD(totalProfit)}</div><div class="kpi-sub">${wSold.length} watches + ${pSold.length} parts sold</div></div>
-    <div class="kpi-card"><div class="kpi-label">Unique Models</div><div class="kpi-value">${new Set(state.watches.map((w) => w.model)).size}</div><div class="kpi-sub">Across ${state.watches.length} watches</div></div>
-    <div class="kpi-card"><div class="kpi-label">Needs Bezel / Repair</div><div class="kpi-value">${state.watches.filter((w) => w.lifecycleStatus !== "Sold" && (w.conditions || []).some((c) => /No Bezel|Bezel Broken|Cannot Power On|Faded LCD/i.test(c))).length}</div><div class="kpi-sub">Unsold watches with defects</div></div>
+    <div class="kpi-card"><div class="kpi-icon amber">💰</div><div class="kpi-content"><div class="kpi-label">Combined Invested</div><div class="kpi-value">${formatHKD(wCost + pCost)}</div><div class="kpi-sub">Watches ${formatHKD(wCost)} + B&amp;B ${formatHKD(pCost)}</div></div></div>
+    <div class="kpi-card"><div class="kpi-icon green">📈</div><div class="kpi-content"><div class="kpi-label">Total Realized Profit</div><div class="kpi-value profit">${formatHKD(totalProfit)}</div><div class="kpi-sub">${wSold.length} watches + ${pSold.length} parts sold</div></div></div>
+    <div class="kpi-card"><div class="kpi-icon blue">⌚</div><div class="kpi-content"><div class="kpi-label">Unique Models</div><div class="kpi-value">${new Set(state.watches.map((w) => w.model)).size}</div><div class="kpi-sub">Across ${state.watches.length} watches</div></div></div>
+    <div class="kpi-card"><div class="kpi-icon rose">🔧</div><div class="kpi-content"><div class="kpi-label">Needs Bezel / Repair</div><div class="kpi-value">${state.watches.filter((w) => w.lifecycleStatus !== "Sold" && (w.conditions || []).some((c) => /No Bezel|Bezel Broken|Cannot Power On|Faded LCD/i.test(c))).length}</div><div class="kpi-sub">Unsold watches with defects</div></div></div>
   `;
 
-  // 1. Yearly purchases
   const byYear = {};
   state.watches.forEach((w) => {
     const y = (w.purchaseDate || "").slice(0, 4) || "Unknown";
@@ -732,7 +1142,6 @@ function renderAnalyticsView() {
     )
     .join("");
 
-  // 2. Proxy breakdown
   const byProxy = {};
   state.watches.forEach((w) => {
     const p = w.proxyService || "Unspecified";
@@ -751,7 +1160,6 @@ function renderAnalyticsView() {
     )
     .join("");
 
-  // 3. Top repeated models
   const byModel = {};
   state.watches.forEach((w) => {
     const m = (w.model || "").trim();
@@ -770,7 +1178,6 @@ function renderAnalyticsView() {
     )
     .join("");
 
-  // 4. Condition tags
   const byCond = {};
   state.watches.forEach((w) => {
     (w.conditions || []).forEach((c) => {
@@ -825,7 +1232,6 @@ function readWatchFormValues() {
     foreignCurrency: $("wf-foreign-curr").value,
     foreignPrice: parseFloat($("wf-foreign-price").value) || 0,
     unitPriceHKD: parseFloat($("wf-unit-hkd").value) || 0,
-    autoCalcUnit: !state.autoUnitPriceLocked,
     qty: Math.max(1, parseInt($("wf-qty").value || "1", 10) || 1),
     serviceFee: parseFloat($("wf-fee").value) || 0,
     serviceFeeCurrency: $("wf-fee-curr").value,
@@ -841,21 +1247,34 @@ function readWatchFormValues() {
   };
 }
 
-function recalculateWatchModal() {
+// Primary workflow: Enter Actual Paid HK$ + Original Foreign Price -> Auto calculates Ex.Rate = Paid HK$ / Foreign Price
+function recalculateWatchModal(sourceField = "") {
   const vals = readWatchFormValues();
+
+  if (sourceField === "fx" && vals.foreignPrice > 0 && vals.fxRate > 0 && vals.foreignCurrency !== "HKD") {
+    const computedHkd = round2(vals.foreignPrice * vals.fxRate);
+    $("wf-unit-hkd").value = computedHkd.toFixed(2);
+    vals.unitPriceHKD = computedHkd;
+  } else if (vals.unitPriceHKD > 0 && vals.foreignPrice > 0 && vals.foreignCurrency !== "HKD") {
+    const derivedFx = round5(vals.unitPriceHKD / vals.foreignPrice);
+    $("wf-fx").value = derivedFx.toFixed(5);
+    vals.fxRate = derivedFx;
+  } else if (vals.foreignCurrency === "HKD") {
+    $("wf-fx").value = "1";
+    vals.fxRate = 1;
+  }
+
   const calc = computeWatchCosts(vals);
-  if (!state.autoUnitPriceLocked && vals.foreignPrice > 0 && vals.fxRate > 0 && vals.foreignCurrency !== "HKD") {
-    $("wf-unit-hkd").value = calc.unitPriceHKD.toFixed(2);
-  }
   $("wf-calc-total").textContent = formatHKD(calc.totalCost);
-  if (calc.netProfit != null) {
-    $("wf-calc-profit").textContent = `Net Profit: ${calc.netProfit >= 0 ? "+" : ""}${formatHKD(calc.netProfit)} (${calc.roiPct ?? 0}%)`;
-  } else {
-    $("wf-calc-profit").textContent = "";
-  }
+  $("wf-calc-fx").textContent =
+    vals.foreignCurrency !== "HKD" && calc.fxRate > 0 ? `Effective Ex.Rate: ${calc.fxRate.toFixed(5)}` : "";
+  $("wf-calc-profit").textContent =
+    calc.netProfit != null
+      ? `Net Profit: ${calc.netProfit >= 0 ? "+" : ""}${formatHKD(calc.netProfit)} (${calc.roiPct ?? 0}%)`
+      : "";
 }
 
-function openWatchModal(watchId = null) {
+function openWatchModal(watchId = null, prefillBatchId = null) {
   $("watch-form").reset();
   $("wf-paste-wrap").classList.add("hidden");
   $("lot-split-helper").classList.add("hidden");
@@ -872,6 +1291,7 @@ function openWatchModal(watchId = null) {
     $("wf-id").value = w.id;
     $("wf-batch").value = w.batchId || "";
     $("wf-model").value = w.model || "";
+    $("wf-order-id").value = w.orderId || "";
     $("wf-grade").value = w.itemGrade || "Pre-Owned";
     $("wf-date").value = w.purchaseDate || "";
     $("wf-status").value = w.lifecycleStatus || "In Stock";
@@ -883,7 +1303,7 @@ function openWatchModal(watchId = null) {
     (w.conditions || []).forEach((c) => state.selectedConditions.add(c));
     $("wf-location").value = w.location || "";
     $("wf-mod-note").value = w.modNote || "";
-    $("wf-label-notes").value = w.labelNotes || "";
+    $("wf-label-notes").value = w.labelNotes || w.cellNote || "";
 
     $("wf-fx").value = w.fxRate || "";
     $("wf-foreign-curr").value = w.foreignCurrency || "JPY";
@@ -903,29 +1323,19 @@ function openWatchModal(watchId = null) {
     $("wf-sold-date").value = w.soldDate || "";
     $("wf-sales-channel").value = w.salesChannel || "";
 
-    state.autoUnitPriceLocked = true;
     $("btn-delete-watch").classList.remove("hidden");
   } else {
     $("watch-modal-title").textContent = "Add New Watch";
     $("wf-id").value = "";
-    // Suggest highest batch ID automatically
     const maxBatch = Math.max(0, ...state.watches.map((w) => parseBatchSortKey(w.batchId)));
-    $("wf-batch").value = maxBatch > 0 ? String(Math.floor(maxBatch)) : "1";
+    $("wf-batch").value = prefillBatchId || (maxBatch > 0 ? String(Math.floor(maxBatch)) : "1");
     $("wf-date").value = todayISO();
     $("wf-status").value = "Ordered";
     $("wf-proxy").value = "Funbid (Yahoo)";
-    $("wf-fx").value = "";
-    getLiveFxToHKD("JPY").then((rate) => {
-      if (!$("wf-id").value && !$("wf-fx").value) {
-        $("wf-fx").value = rate;
-        recalculateWatchModal();
-      }
-    });
     $("wf-fee").value = "15.60";
     $("wf-fee-curr").value = "HKD";
     state.selectedConditions.add("Watch Only");
     state.selectedConditions.add("Used Condition");
-    state.autoUnitPriceLocked = false;
     updateWatchPreviewPhoto("");
     $("btn-delete-watch").classList.add("hidden");
   }
@@ -937,6 +1347,7 @@ function openWatchModal(watchId = null) {
 
 function applyParsedOcrToForm(parsed) {
   if (parsed.model) $("wf-model").value = parsed.model;
+  if (parsed.orderId) $("wf-order-id").value = parsed.orderId;
   if (parsed.proxyService) {
     $("wf-proxy").value = parsed.proxyService;
     applyProxyDefaults(parsed.proxyService);
@@ -944,15 +1355,9 @@ function applyParsedOcrToForm(parsed) {
   if (parsed.proxyUrl) $("wf-proxy-url").value = parsed.proxyUrl;
   if (parsed.purchaseDate) $("wf-date").value = parsed.purchaseDate;
   if (parsed.foreignCurrency) $("wf-foreign-curr").value = parsed.foreignCurrency;
-  if (parsed.foreignPrice) {
-    $("wf-foreign-price").value = parsed.foreignPrice;
-    state.autoUnitPriceLocked = false;
-  }
+  if (parsed.foreignPrice) $("wf-foreign-price").value = parsed.foreignPrice;
+  if (parsed.unitPriceHKD) $("wf-unit-hkd").value = parsed.unitPriceHKD;
   if (parsed.fxRate) $("wf-fx").value = parsed.fxRate;
-  if (parsed.unitPriceHKD && !parsed.foreignPrice) {
-    $("wf-unit-hkd").value = parsed.unitPriceHKD;
-    state.autoUnitPriceLocked = true;
-  }
   if (parsed.serviceFee) $("wf-fee").value = parsed.serviceFee;
   if (parsed.serviceFeeCurrency) $("wf-fee-curr").value = parsed.serviceFeeCurrency;
   if (parsed.tax) $("wf-tax").value = parsed.tax;
@@ -963,9 +1368,7 @@ function applyParsedOcrToForm(parsed) {
     state.selectedConditions = new Set(parsed.conditions);
     syncConditionChipsUI();
   }
-  if (parsed.notes && !$("wf-label-notes").value) {
-    $("wf-label-notes").value = parsed.notes;
-  }
+  if (parsed.notes && !$("wf-label-notes").value) $("wf-label-notes").value = parsed.notes;
   recalculateWatchModal();
 }
 
@@ -975,19 +1378,8 @@ function applyProxyDefaults(proxyName) {
   $("wf-foreign-curr").value = preset.currency;
   $("wf-fee-curr").value = preset.feeCurrency;
   $("wf-discount-curr").value = preset.feeCurrency;
-  if (preset.currency === "HKD") {
-    $("wf-fx").value = "1";
-  } else {
-    getLiveFxToHKD(preset.currency).then((rate) => {
-      if ($("wf-foreign-curr").value === preset.currency) {
-        $("wf-fx").value = rate;
-        recalculateWatchModal();
-      }
-    });
-  }
-  if (!$("wf-id").value && preset.defaultFee > 0) {
-    $("wf-fee").value = preset.defaultFee;
-  }
+  if (preset.currency === "HKD") $("wf-fx").value = "1";
+  if (!$("wf-id").value && preset.defaultFee > 0) $("wf-fee").value = preset.defaultFee;
 }
 
 async function handleSaveWatch(e) {
@@ -998,19 +1390,24 @@ async function handleSaveWatch(e) {
   let lifecycleStatus = $("wf-status").value;
   if (salesPrice > 0 && lifecycleStatus !== "Sold") lifecycleStatus = "Sold";
 
+  const labelNotes = $("wf-label-notes").value.trim();
+  const orderId = $("wf-order-id").value.trim();
+
   const baseDoc = {
     batchId: $("wf-batch").value.trim().replace(/^#/, ""),
     photoUrl: $("wf-photo-url").value.trim(),
     model: $("wf-model").value.trim(),
+    orderId,
     itemGrade: $("wf-grade").value,
     conditions: [...state.selectedConditions],
     location: $("wf-location").value.trim(),
     modNote: $("wf-mod-note").value.trim(),
-    labelNotes: $("wf-label-notes").value.trim(),
+    labelNotes,
+    cellNote: [orderId, labelNotes].filter(Boolean).join("\n"),
     purchaseDate: $("wf-date").value,
     proxyService: $("wf-proxy").value,
     proxyUrl: $("wf-proxy-url").value.trim(),
-    fxRate: parseFloat($("wf-fx").value) || 0,
+    fxRate: calc.fxRate,
     foreignCurrency: $("wf-foreign-curr").value,
     foreignPrice: parseFloat($("wf-foreign-price").value) || 0,
     qty: calc.qty,
@@ -1040,12 +1437,8 @@ async function handleSaveWatch(e) {
       if (idx >= 0) state.watches[idx] = { ...state.watches[idx], ...baseDoc };
       toast(`Updated ${baseDoc.model}`, "success");
     } else {
-      // Support Multi-Watch Lot Splitter when lotCount > 1
       const lotCount = Math.max(1, parseInt($("wf-lot-count").value || "1", 10) || 1);
-      const extraModels = $("wf-lot-models")
-        .value.split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const extraModels = $("wf-lot-models").value.split(",").map((s) => s.trim()).filter(Boolean);
       const maxSort = Math.max(0, ...state.watches.map((w) => Number(w.sortOrder) || 0));
 
       const batch = writeBatch(db);
@@ -1083,7 +1476,6 @@ async function handleSaveWatch(e) {
     refreshDynamicFilterOptions();
     renderAll();
   } catch (err) {
-    console.error(err);
     toast(`Save failed: ${err.message}`, "error");
   }
 }
@@ -1101,13 +1493,13 @@ async function handleDeleteWatch() {
     closeModal("watch-modal");
     refreshDynamicFilterOptions();
     renderAll();
-    toast("Watch deleted.", "info");
+    toast("Watch deleted.");
   } catch (err) {
     toast(`Delete failed: ${err.message}`, "error");
   }
 }
 
-// ==================== QUICK SELL MODAL ====================
+// ==================== QUICK SELL & BATCH SPLIT ====================
 function openSellModal(watchId) {
   const w = state.watches.find((x) => x.id === watchId);
   if (!w) return;
@@ -1125,10 +1517,7 @@ function openSellModal(watchId) {
 function updateSellPreview(cost, price) {
   const profit = round2((Number(price) || 0) - (Number(cost) || 0));
   const roi = cost > 0 ? round2((profit / cost) * 100) : 0;
-  $("sf-profit-preview").innerHTML = `
-    <span>Cost: ${formatHKD(cost)}</span>
-    <span>Profit: ${profit >= 0 ? "+" : ""}${formatHKD(profit)} (${roi}%)</span>
-  `;
+  $("sf-profit-preview").innerHTML = `<span>Cost: ${formatHKD(cost)}</span><span>Profit: ${profit >= 0 ? "+" : ""}${formatHKD(profit)} (${roi}%)</span>`;
 }
 
 async function handleConfirmSell(e) {
@@ -1158,7 +1547,13 @@ async function handleConfirmSell(e) {
   }
 }
 
-// ==================== BATCH INTL SHIPPING SPLITTER ====================
+function openBatchSplitModal(prefillBatchId = "") {
+  $("batch-split-form").reset();
+  if (prefillBatchId) $("bs-batch").value = prefillBatchId;
+  updateBatchSplitPreview();
+  openModal("batch-split-modal");
+}
+
 function updateBatchSplitPreview() {
   const b = $("bs-batch").value;
   const total = parseFloat($("bs-total-intl").value) || 0;
@@ -1185,16 +1580,9 @@ async function handleApplyBatchSplit(e) {
     items.forEach((w) => {
       const oldIntl = Number(w.intlShipping) || 0;
       const newTotal = round2((Number(w.totalCost) || 0) - oldIntl + share);
-      const patch = {
-        intlShipping: share,
-        totalCost: newTotal,
-        manualTotalCost: newTotal
-      };
-      if (w.lifecycleStatus === "Sold") {
-        patch.netProfit = round2((Number(w.salesPrice) || 0) - newTotal);
-      } else if (newStatus) {
-        patch.lifecycleStatus = newStatus;
-      }
+      const patch = { intlShipping: share, totalCost: newTotal, manualTotalCost: newTotal };
+      if (w.lifecycleStatus === "Sold") patch.netProfit = round2((Number(w.salesPrice) || 0) - newTotal);
+      else if (newStatus) patch.lifecycleStatus = newStatus;
       batch.update(doc(db, "watches", w.id), patch);
       Object.assign(w, patch);
     });
@@ -1238,6 +1626,14 @@ function openPartModal(partId = null) {
   openModal("part-modal");
 }
 
+function recalcPartFx() {
+  const f = parseFloat($("pf-foreign").value) || 0;
+  const t = parseFloat($("pf-total").value) || 0;
+  const c = $("pf-curr").value;
+  if (c === "HKD") $("pf-fx").value = "1";
+  else if (f > 0 && t > 0) $("pf-fx").value = round5(t / f).toFixed(5);
+}
+
 async function handleSavePart(e) {
   e.preventDefault();
   const id = $("pf-id").value.trim();
@@ -1246,15 +1642,19 @@ async function handleSavePart(e) {
   let status = $("pf-status").value;
   if (salesPrice > 0 && status !== "Sold") status = "Sold";
 
+  const foreignPrice = parseFloat($("pf-foreign").value) || 0;
+  const foreignCurrency = $("pf-curr").value;
+  const fxRate = foreignCurrency === "HKD" ? 1 : foreignPrice > 0 && totalCost > 0 ? round5(totalCost / foreignPrice) : parseFloat($("pf-fx").value) || 0;
+
   const payload = {
     batchId: $("pf-batch").value.trim().replace(/^#/, ""),
     purchaseDate: $("pf-date").value,
     name: $("pf-name").value.trim(),
     proxyService: $("pf-proxy").value,
     status,
-    foreignPrice: parseFloat($("pf-foreign").value) || 0,
-    foreignCurrency: $("pf-curr").value,
-    fxRate: parseFloat($("pf-fx").value) || 0,
+    foreignPrice,
+    foreignCurrency,
+    fxRate,
     qty: 1,
     totalCost,
     salesPrice,
@@ -1298,7 +1698,7 @@ function showHoverPreview(imgEl, clientX, clientY) {
   const pad = 18;
   let left = clientX + pad;
   let top = clientY - 120;
-  if (left + 310 > window.innerWidth) left = clientX - 318;
+  if (left + 320 > window.innerWidth) left = clientX - 328;
   if (top < 12) top = 12;
   if (top + 320 > window.innerHeight) top = window.innerHeight - 330;
   box.style.left = `${left}px`;
@@ -1321,12 +1721,9 @@ function openLightbox(src, title, sub) {
 
 function checkDeepLinkHash() {
   const m = window.location.hash.match(/#watch=([a-zA-Z0-9_-]+)/);
-  if (m && state.watches.some((w) => w.id === m[1])) {
-    openWatchModal(m[1]);
-  }
+  if (m && state.watches.some((w) => w.id === m[1])) openWatchModal(m[1]);
 }
 
-// ==================== NAVIGATION ====================
 function switchTab(tabName) {
   state.activeTab = tabName;
   ["watches", "parts", "labels", "analytics", "settings"].forEach((t) => {
@@ -1343,13 +1740,12 @@ function switchTab(tabName) {
 function wireEvents() {
   $("btn-google-signin").addEventListener("click", handleSignIn);
   $("btn-signout").addEventListener("click", () => signOut(auth));
+  $("btn-theme-toggle").addEventListener("click", toggleTheme);
 
-  // Tab navigation
   document.querySelectorAll("[data-tab]").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  // Modals close
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
     btn.addEventListener("click", () => closeModal(btn.dataset.closeModal));
   });
@@ -1359,13 +1755,16 @@ function wireEvents() {
     });
   });
 
-  // Topbar actions
+  // Topbar & Hero CTAs
   $("btn-add-watch").addEventListener("click", () => openWatchModal(null));
   $("btn-add-part").addEventListener("click", () => openPartModal(null));
-  $("btn-open-batch-split").addEventListener("click", () => {
-    $("batch-split-form").reset();
-    $("bs-preview").textContent = "";
-    openModal("batch-split-modal");
+  $("btn-open-batch-split").addEventListener("click", () => openBatchSplitModal(""));
+  $("btn-open-bulk").addEventListener("click", openBulkModal);
+  $("btn-hero-bulk").addEventListener("click", openBulkModal);
+  $("btn-hero-print-latest").addEventListener("click", () => {
+    const latest = getSortedBatchList()[0];
+    if (!latest) return toast("No watches yet.", "info");
+    loadBatchIntoLabels(latest);
   });
 
   // Watch filters
@@ -1385,15 +1784,19 @@ function wireEvents() {
       renderWatchesView();
     });
   });
+  $("wl-group-batches").addEventListener("change", (e) => {
+    state.groupByBatch = e.target.checked;
+    renderWatchesView();
+  });
 
   $("btn-reset-filters").addEventListener("click", () => {
-    state.filters = { ...state.filters, search: "", batch: "", status: "", proxy: "", condition: "", sort: "newest", page: 1 };
+    state.filters = { ...state.filters, search: "", batch: "", status: "", proxy: "", condition: "", sort: "batch-desc", page: 1 };
     $("wl-search").value = "";
     $("wl-filter-batch").value = "";
     $("wl-filter-status").value = "";
     $("wl-filter-proxy").value = "";
     $("wl-filter-condition").value = "";
-    $("wl-sort").value = "newest";
+    $("wl-sort").value = "batch-desc";
     renderWatchesView();
   });
 
@@ -1421,8 +1824,35 @@ function wireEvents() {
     renderWatchesView();
   });
 
-  // Delegated clicks on Watch List (table + grid + pagination)
+  // Delegated interactions on Watch List (Batch header actions, Excel inline editing, row actions)
   $("view-watches").addEventListener("click", (e) => {
+    // Batch group collapse/expand
+    const toggleBatch = e.target.closest("[data-toggle-batch]");
+    if (toggleBatch) {
+      const b = toggleBatch.dataset.toggleBatch;
+      if (state.collapsedBatches.has(b)) state.collapsedBatches.delete(b);
+      else state.collapsedBatches.add(b);
+      renderWatchesView();
+      return;
+    }
+
+    const batchPrint = e.target.closest("[data-batch-print]");
+    if (batchPrint) return loadBatchIntoLabels(batchPrint.dataset.batchPrint);
+
+    const batchSplit = e.target.closest("[data-batch-split]");
+    if (batchSplit) return openBatchSplitModal(batchSplit.dataset.batchSplit);
+
+    const batchAdd = e.target.closest("[data-batch-add]");
+    if (batchAdd) return openWatchModal(null, batchAdd.dataset.batchAdd);
+
+    // Inline condition chips popover
+    const openChips = e.target.closest("[data-open-chips]");
+    if (openChips) return openChipPopover(openChips.dataset.openChips, openChips);
+
+    // Inline text/number cell editing
+    const inlineCell = e.target.closest("[data-inline-edit]");
+    if (inlineCell) return startInlineEdit(inlineCell);
+
     const editBtn = e.target.closest("[data-edit-watch]");
     if (editBtn) return openWatchModal(editBtn.dataset.editWatch);
 
@@ -1432,11 +1862,9 @@ function wireEvents() {
     const labelBtn = e.target.closest("[data-toggle-label]");
     if (labelBtn) {
       const id = labelBtn.dataset.toggleLabel;
-      if (state.labelQueue.includes(id)) {
-        state.labelQueue = state.labelQueue.filter((x) => x !== id);
-      } else {
-        state.labelQueue.push(id);
-      }
+      state.labelQueue = state.labelQueue.includes(id)
+        ? state.labelQueue.filter((x) => x !== id)
+        : [...state.labelQueue, id];
       $("badge-labels").textContent = state.labelQueue.length;
       renderWatchesView();
       return;
@@ -1459,7 +1887,143 @@ function wireEvents() {
     }
   });
 
-  // Hover enlarge on desktop thumbnails
+  // Inline Status dropdown change right inside table row!
+  $("view-watches").addEventListener("change", async (e) => {
+    const sel = e.target.closest("[data-inline-status]");
+    if (!sel) return;
+    const id = sel.dataset.inlineStatus;
+    const newStatus = sel.value;
+    const w = state.watches.find((x) => x.id === id);
+    if (!w) return;
+    if (newStatus === "Sold" && !Number(w.salesPrice)) {
+      sel.value = w.lifecycleStatus || "In Stock";
+      return openSellModal(id);
+    }
+    try {
+      await updateDoc(doc(db, "watches", id), { lifecycleStatus: newStatus });
+      w.lifecycleStatus = newStatus;
+      renderWatchesView();
+      toast(`${w.model} → ${newStatus}`, "success");
+    } catch (err) {
+      toast(`Status update failed: ${err.message}`, "error");
+    }
+  });
+
+  // Inline Chip Popover events
+  $("chip-popover-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cond-tag]");
+    if (!btn) return;
+    const tag = btn.dataset.condTag;
+    if (state.popoverConditions.has(tag)) state.popoverConditions.delete(tag);
+    else state.popoverConditions.add(tag);
+    btn.classList.toggle("selected", state.popoverConditions.has(tag));
+  });
+  $("btn-close-chip-popover").addEventListener("click", () => $("chip-popover").classList.add("hidden"));
+  $("btn-save-chip-popover").addEventListener("click", async () => {
+    const id = state.popoverWatchId;
+    const w = state.watches.find((x) => x.id === id);
+    if (!w) return;
+    const conditions = [...state.popoverConditions];
+    try {
+      await updateDoc(doc(db, "watches", id), { conditions });
+      w.conditions = conditions;
+      $("chip-popover").classList.add("hidden");
+      renderWatchesView();
+      toast(`Updated condition chips for ${w.model}`, "success");
+    } catch (err) {
+      toast(`Failed to save chips: ${err.message}`, "error");
+    }
+  });
+
+  // Bulk Batch Import Modal events
+  $("bk-paste-zone").addEventListener("paste", (e) => {
+    e.preventDefault();
+    const htmlStr = e.clipboardData?.getData("text/html") || "";
+    const plainText = e.clipboardData?.getData("text/plain") || "";
+    const parsed = parseBulkPastedTable(htmlStr, plainText);
+    if (!parsed.length) {
+      $("bk-status-msg").textContent = "Could not detect rows — try selecting the whole Funbid table including prices.";
+      return toast("No rows detected in pasted content.", "error");
+    }
+    state.bulkRows.push(...parsed);
+    $("bk-status-msg").textContent = `Parsed ${parsed.length} watches from pasted table!`;
+    recalculateBulkIntlSplit();
+    toast(`Extracted ${parsed.length} watches! Fill Model numbers & save.`, "success");
+  });
+
+  $("bk-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const geminiKey = localStorage.getItem("wl_gemini_api_key") || "";
+    try {
+      const parsed = await runBulkFileExtract(file, geminiKey, (msg) => ($("bk-status-msg").textContent = msg));
+      if (!parsed.length) throw new Error("No watch rows extracted.");
+      state.bulkRows.push(...parsed);
+      $("bk-status-msg").textContent = `Extracted ${parsed.length} watches!`;
+      recalculateBulkIntlSplit();
+      toast(`Extracted ${parsed.length} watches from ${file.name}!`, "success");
+    } catch (err) {
+      $("bk-status-msg").textContent = err.message;
+      toast(err.message, "error");
+    } finally {
+      e.target.value = "";
+    }
+  });
+
+  $("btn-bk-add-row").addEventListener("click", () => {
+    state.bulkRows.push({
+      photoUrl: "",
+      orderId: "",
+      model: "",
+      weightKg: 0,
+      foreignCurrency: "JPY",
+      foreignPrice: 0,
+      unitPriceHKD: 0,
+      fxRate: 0,
+      serviceFee: 15.6,
+      serviceFeeCurrency: "HKD",
+      tax: 0,
+      localShipping: 0,
+      intlShipping: 0,
+      discount: 0,
+      totalCost: 15.6,
+      proxyUrl: "",
+      itemGrade: "Pre-Owned",
+      conditions: ["Watch Only", "Used Condition"],
+      labelNotes: ""
+    });
+    renderBulkStagingTable();
+  });
+  $("btn-bk-clear").addEventListener("click", () => {
+    state.bulkRows = [];
+    renderBulkStagingTable();
+  });
+  $("btn-bk-recalc-intl").addEventListener("click", recalculateBulkIntlSplit);
+  $("bk-tbody").addEventListener("input", (e) => {
+    const inp = e.target.closest("[data-bk-field]");
+    if (!inp) return;
+    const tr = inp.closest("[data-bk-idx]");
+    const idx = Number(tr.dataset.bkIdx);
+    const field = inp.dataset.bkField;
+    const isNum = inp.type === "number";
+    state.bulkRows[idx][field] = isNum ? parseFloat(inp.value) || 0 : inp.value;
+    recalcSingleBulkRow(state.bulkRows[idx]);
+    // Update displayed fx & total without losing input focus
+    const tds = tr.children;
+    tds[7].textContent = state.bulkRows[idx].fxRate ? state.bulkRows[idx].fxRate.toFixed(5) : "—";
+    tds[13].textContent = formatHKD(state.bulkRows[idx].totalCost);
+    const sum = state.bulkRows.reduce((s, r) => s + (Number(r.totalCost) || 0), 0);
+    $("bk-totals").textContent = `${state.bulkRows.length} watches staged · Total Batch Cost: ${formatHKD(sum)}`;
+  });
+  $("bk-tbody").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-bk-del]");
+    if (!del) return;
+    state.bulkRows.splice(Number(del.dataset.bkDel), 1);
+    renderBulkStagingTable();
+  });
+  $("btn-bk-commit").addEventListener("click", handleBulkCommit);
+
+  // Hover enlarge & Lightbox
   document.addEventListener("mouseover", (e) => {
     const thumb = e.target.closest(".watch-thumb");
     if (thumb) showHoverPreview(thumb, e.clientX, e.clientY);
@@ -1473,13 +2037,15 @@ function wireEvents() {
     if (e.target.closest(".watch-thumb")) hideHoverPreview();
   });
 
-  // Lightbox close
   $("lightbox-close").addEventListener("click", () => $("lightbox").classList.add("hidden"));
   $("lightbox").addEventListener("click", (e) => {
     if (e.target === $("lightbox")) $("lightbox").classList.add("hidden");
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") $("lightbox").classList.add("hidden");
+    if (e.key === "Escape") {
+      $("lightbox").classList.add("hidden");
+      $("chip-popover").classList.add("hidden");
+    }
   });
 
   // Watch form interactions
@@ -1499,16 +2065,10 @@ function wireEvents() {
     applyProxyDefaults(e.target.value);
     recalculateWatchModal();
   });
-  $("wf-unit-hkd").addEventListener("input", () => {
-    state.autoUnitPriceLocked = true;
-    recalculateWatchModal();
-  });
-  $("wf-foreign-price").addEventListener("input", () => {
-    state.autoUnitPriceLocked = false;
-    recalculateWatchModal();
-  });
+  $("wf-fx").addEventListener("input", () => recalculateWatchModal("fx"));
   [
-    "wf-fx",
+    "wf-foreign-price",
+    "wf-unit-hkd",
     "wf-foreign-curr",
     "wf-qty",
     "wf-fee",
@@ -1523,18 +2083,10 @@ function wireEvents() {
     "wf-sales-price",
     "wf-status"
   ].forEach((id) => {
-    $(id).addEventListener("input", recalculateWatchModal);
-    $(id).addEventListener("change", recalculateWatchModal);
+    $(id).addEventListener("input", () => recalculateWatchModal(id));
+    $(id).addEventListener("change", () => recalculateWatchModal(id));
   });
 
-  $("btn-fetch-live-fx").addEventListener("click", async () => {
-    const curr = $("wf-foreign-curr").value || "JPY";
-    const rate = await getLiveFxToHKD(curr, true);
-    $("wf-fx").value = rate;
-    state.autoUnitPriceLocked = false;
-    recalculateWatchModal();
-    toast(`Live ${curr} → HKD rate: ${rate}`, "success");
-  });
   $("btn-apply-tax10").addEventListener("click", () => {
     const unit = parseFloat($("wf-unit-hkd").value) || 0;
     if (unit > 0) {
@@ -1543,24 +2095,18 @@ function wireEvents() {
       recalculateWatchModal();
     }
   });
-  $("btn-lot-split-toggle").addEventListener("click", () => {
-    $("lot-split-helper").classList.toggle("hidden");
-  });
+  $("btn-lot-split-toggle").addEventListener("click", () => $("lot-split-helper").classList.toggle("hidden"));
 
-  // Watch photo file upload (Cloudinary or WebP fallback)
   $("wf-photo-url").addEventListener("input", (e) => updateWatchPreviewPhoto(e.target.value.trim()));
   $("wf-photo-file").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const res = await uploadWatchPhoto(file, state.settings, (msg) => {
-        $("wf-upload-status").textContent = msg;
-      });
+      const res = await uploadWatchPhoto(file, state.settings, (msg) => ($("wf-upload-status").textContent = msg));
       $("wf-photo-url").value = res.url;
       updateWatchPreviewPhoto(res.url);
-      $("wf-upload-status").textContent =
-        res.provider === "cloudinary" ? "Uploaded to Cloudinary!" : "Saved (local WebP fallback)";
-      toast(res.provider === "cloudinary" ? "Photo uploaded to Cloudinary." : "Photo compressed (configure Cloudinary in Settings for CDN).", "success");
+      $("wf-upload-status").textContent = res.provider === "cloudinary" ? "Uploaded to Cloudinary!" : "Saved (local WebP fallback)";
+      toast(res.provider === "cloudinary" ? "Photo uploaded to Cloudinary." : "Photo compressed.", "success");
     } catch (err) {
       $("wf-upload-status").textContent = `Error: ${err.message}`;
       toast(`Upload failed: ${err.message}`, "error");
@@ -1569,7 +2115,6 @@ function wireEvents() {
     }
   });
 
-  // OCR Screenshot Scanner (Mobile/Desktop)
   $("wf-ocr-file").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -1579,8 +2124,8 @@ function wireEvents() {
         ? await runGeminiVisionOCR(file, geminiKey, (m) => ($("ocr-status").textContent = m))
         : await runBrowserOCR(file, (m) => ($("ocr-status").textContent = m));
       applyParsedOcrToForm(parsed);
-      $("ocr-status").textContent = parsed.model ? `Detected ${parsed.model}!` : "OCR finished — please verify fields";
-      toast("Order screenshot scanned & applied!", "success");
+      $("ocr-status").textContent = parsed.model ? `Detected ${parsed.model}!` : "OCR finished — verify fields";
+      toast("Screenshot scanned & applied!", "success");
     } catch (err) {
       $("ocr-status").textContent = `OCR error: ${err.message}`;
       toast(`OCR failed: ${err.message}`, "error");
@@ -1589,7 +2134,6 @@ function wireEvents() {
     }
   });
 
-  // Smart Order Text Paste
   $("btn-toggle-paste-box").addEventListener("click", () => {
     $("wf-paste-wrap").classList.toggle("hidden");
     $("wf-paste-text").focus();
@@ -1599,20 +2143,18 @@ function wireEvents() {
     applyParsedOcrToForm(parsed);
     $("ocr-status").textContent = parsed.model ? `Parsed ${parsed.model}` : "Parsed order text";
     $("wf-paste-wrap").classList.add("hidden");
-    toast("Order text parsed into form!", "success");
+    toast("Order text parsed!", "success");
   });
 
   $("watch-form").addEventListener("submit", handleSaveWatch);
   $("btn-delete-watch").addEventListener("click", handleDeleteWatch);
 
-  // Quick sell
+  // Quick Sell & Batch Split
   $("sf-price").addEventListener("input", () => {
     const w = state.watches.find((x) => x.id === $("sf-watch-id").value);
     if (w) updateSellPreview(w.totalCost, $("sf-price").value);
   });
   $("sell-form").addEventListener("submit", handleConfirmSell);
-
-  // Batch split
   $("bs-batch").addEventListener("change", updateBatchSplitPreview);
   $("bs-total-intl").addEventListener("input", updateBatchSplitPreview);
   $("batch-split-form").addEventListener("submit", handleApplyBatchSplit);
@@ -1636,6 +2178,7 @@ function wireEvents() {
     const thumb = e.target.closest(".watch-thumb");
     if (thumb) return openLightbox(thumb.dataset.full || thumb.src, thumb.dataset.caption, "");
   });
+  ["pf-foreign", "pf-total", "pf-curr"].forEach((id) => $(id).addEventListener("input", recalcPartFx));
   $("part-form").addEventListener("submit", handleSavePart);
   $("btn-delete-part").addEventListener("click", async () => {
     const id = $("pf-id").value;
@@ -1652,12 +2195,7 @@ function wireEvents() {
   $("btn-load-batch-labels").addEventListener("click", () => {
     const b = $("label-batch-select").value;
     if (!b) return toast("Select a Batch # first.", "error");
-    const items = state.watches
-      .filter((w) => String(w.batchId || "").trim() === b)
-      .sort((a, c) => (a.sortOrder || 0) - (c.sortOrder || 0));
-    state.labelQueue = items.map((w) => w.id);
-    renderLabelsView();
-    toast(`Loaded Batch #${b} (${items.length} labels).`, "success");
+    loadBatchIntoLabels(b);
   });
   $("btn-clear-labels").addEventListener("click", () => {
     state.labelQueue = [];
@@ -1678,29 +2216,63 @@ function wireEvents() {
     }
   });
 
-  // Settings & Migration
+  // Settings: ZIP Import + Column C Cell Notes Import (.xlsx & JSON)
   $("btn-run-zip-import").addEventListener("click", async () => {
     const file = $("zip-import-input").files?.[0];
-    if (!file) return toast("Please choose your Watch List.zip file first.", "error");
+    if (!file) return toast("Choose Watch List.zip first.", "error");
     $("import-progress-wrap").classList.remove("hidden");
     $("import-summary").classList.add("hidden");
     $("btn-run-zip-import").disabled = true;
-
     try {
       const res = await importWatchListZip(file, (msg, pct) => {
         $("import-progress-text").textContent = msg;
         $("import-progress-fill").style.width = `${pct}%`;
       });
-      $("import-summary").textContent = `Imported ${res.watchCount} watches (${res.photoCount} photos linked, ${res.linkCount} hyperlinks), ${res.partCount} Band & Bezel items, and ${res.batchCount} batches!`;
+      $("import-summary").textContent = `Imported ${res.watchCount} watches (${res.photoCount} photos, ${res.linkCount} links), ${res.partCount} Band & Bezel items, ${res.batchCount} batches!`;
       $("import-summary").classList.remove("hidden");
       toast("Migration complete!", "success");
       await loadAllData();
     } catch (err) {
-      console.error(err);
       $("import-progress-text").textContent = `Error: ${err.message}`;
       toast(`Import failed: ${err.message}`, "error");
     } finally {
       $("btn-run-zip-import").disabled = false;
+    }
+  });
+
+  $("btn-copy-apps-script").addEventListener("click", () => {
+    navigator.clipboard.writeText($("apps-script-code").textContent);
+    toast("Apps Script copied to clipboard!", "success");
+  });
+
+  $("btn-import-xlsx-notes").addEventListener("click", async () => {
+    const file = $("xlsx-notes-input").files?.[0];
+    if (!file) return toast("Choose your downloaded Watch List .xlsx file first.", "error");
+    $("notes-import-status").textContent = "Reading .xlsx cell notes...";
+    try {
+      const res = await importCellNotesFromXlsx(file, state.watches, (msg) => ($("notes-import-status").textContent = msg));
+      $("notes-import-status").textContent = `Merged ${res.updatedCount} Column C cell notes (Order IDs & Label remarks) into Firestore!`;
+      toast(`Imported ${res.updatedCount} cell notes!`, "success");
+      await loadAllData();
+    } catch (err) {
+      $("notes-import-status").textContent = `Error: ${err.message}`;
+      toast(err.message, "error");
+    }
+  });
+
+  $("btn-import-json-notes").addEventListener("click", async () => {
+    const raw = $("json-notes-input").value.trim();
+    if (!raw) return toast("Paste the JSON output from Apps Script first.", "error");
+    $("notes-import-status").textContent = "Merging JSON notes...";
+    try {
+      const res = await importCellNotesFromJson(raw, state.watches, (msg) => ($("notes-import-status").textContent = msg));
+      $("notes-import-status").textContent = `Merged ${res.updatedCount} Column C cell notes into Firestore!`;
+      $("json-notes-input").value = "";
+      toast(`Imported ${res.updatedCount} cell notes!`, "success");
+      await loadAllData();
+    } catch (err) {
+      $("notes-import-status").textContent = `Error: ${err.message}`;
+      toast(err.message, "error");
     }
   });
 
@@ -1716,7 +2288,7 @@ function wireEvents() {
       syncSettingsUI();
       toast("Cloudinary settings saved & synced!", "success");
     } catch (err) {
-      toast(`Could not save settings: ${err.message}`, "error");
+      toast(`Save failed: ${err.message}`, "error");
     }
   });
 
@@ -1724,21 +2296,17 @@ function wireEvents() {
     const key = $("set-gemini-key").value.trim();
     if (key) localStorage.setItem("wl_gemini_api_key", key);
     else localStorage.removeItem("wl_gemini_api_key");
-    toast(key ? "Gemini Vision OCR key saved locally in this browser." : "Cleared local Gemini key.", "success");
+    toast(key ? "Gemini AI key saved locally in this browser." : "Cleared local AI key.", "success");
   });
 
-  // Exports
-  $("btn-export-watches-csv").addEventListener("click", () => {
-    exportToCSV(state.watches, `watch-list-${todayISO()}.csv`);
-  });
-  $("btn-export-parts-csv").addEventListener("click", () => {
-    exportToCSV(state.parts, `band-and-bezel-${todayISO()}.csv`);
-  });
-  $("btn-export-json").addEventListener("click", () => {
-    exportToJSON({ exportedAt: new Date().toISOString(), watches: state.watches, parts: state.parts }, `watch-list-backup-${todayISO()}.json`);
-  });
+  $("btn-export-watches-csv").addEventListener("click", () => exportToCSV(state.watches, `watch-list-${todayISO()}.csv`));
+  $("btn-export-parts-csv").addEventListener("click", () => exportToCSV(state.parts, `band-and-bezel-${todayISO()}.csv`));
+  $("btn-export-json").addEventListener("click", () =>
+    exportToJSON({ exportedAt: new Date().toISOString(), watches: state.watches, parts: state.parts }, `watch-list-backup-${todayISO()}.json`)
+  );
 }
 
 // ==================== BOOT ====================
+initTheme();
 initStaticControls();
 wireEvents();

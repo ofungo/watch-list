@@ -1,8 +1,6 @@
-// 1-Click Watch List.zip Migration Importer + CSV/JSON Backup Exporter
-// Parses Google Sheets HTML export ("Watch List.html" & "Band&Bezel.html") in-browser
-// and links all 594 optimized WebP photos hosted on GitHub Pages via photos/manifest.json
+// 1-Click Watch List.zip Migration Importer + Column C Cell Notes Importer (.xlsx & JSON) + CSV/JSON Exporter
 
-import { formatDateISO, round2 } from "./constants.js";
+import { formatDateISO, parseCellNote, round2, round5 } from "./constants.js";
 import { db, doc, writeBatch } from "./firebase-config.js";
 
 let jsZipPromise = null;
@@ -40,14 +38,12 @@ function expandHtmlTableToGrid(htmlString) {
   const parser = new DOMParser();
   const docHtml = parser.parseFromString(htmlString, "text/html");
 
-  // Detect grey-highlighted CSS classes (used for @Custom Bezel rows)
   const greyClasses = new Set();
   docHtml.querySelectorAll("style").forEach((st) => {
     const css = st.textContent || "";
     const matches = css.matchAll(/\.waffle\s+\.(s\d+)\{[^}]*background-color:\s*([^;\}]+)/gi);
     for (const m of matches) {
       const bg = m[2].trim().toLowerCase();
-      // Grey highlight shades used in sheet (e.g. #999999, #b7b7b7, #cccccc, #666666, #808080)
       if (/^#([6-9a-c])\1\1\1\1\1$/.test(bg) || bg === "#999999" || bg === "#b7b7b7" || bg === "#8e8e8e") {
         greyClasses.add(m[1]);
       }
@@ -59,7 +55,7 @@ function expandHtmlTableToGrid(htmlString) {
   const spanCarry = new Map();
 
   for (const tr of rows) {
-    const cells = [...tr.children].slice(1); // drop <th> row header
+    const cells = [...tr.children].slice(1);
     const out = [];
     let cIdx = 0;
     let srcIdx = 0;
@@ -68,18 +64,14 @@ function expandHtmlTableToGrid(htmlString) {
       if (spanCarry.has(cIdx)) {
         const entry = spanCarry.get(cIdx);
         out.push(entry.cell);
-        if (entry.rem > 1) {
-          spanCarry.set(cIdx, { rem: entry.rem - 1, cell: entry.cell });
-        } else {
-          spanCarry.delete(cIdx);
-        }
+        if (entry.rem > 1) spanCarry.set(cIdx, { rem: entry.rem - 1, cell: entry.cell });
+        else spanCarry.delete(cIdx);
         cIdx++;
       } else {
         const el = cells[srcIdx++];
         const rowspan = parseInt(el.getAttribute("rowspan") || "1", 10);
         const colspan = parseInt(el.getAttribute("colspan") || "1", 10);
 
-        // Extract text preserving <br> as newline
         const clone = el.cloneNode(true);
         clone.querySelectorAll("br").forEach((br) => br.replaceWith("\n"));
         const text = (clone.textContent || "").replace(/\u200b/g, "").trim();
@@ -94,9 +86,7 @@ function expandHtmlTableToGrid(htmlString) {
         const cellData = { text, imgSrc, href, isGrey };
         for (let k = 0; k < colspan; k++) {
           out.push(cellData);
-          if (rowspan > 1) {
-            spanCarry.set(cIdx, { rem: rowspan - 1, cell: cellData });
-          }
+          if (rowspan > 1) spanCarry.set(cIdx, { rem: rowspan - 1, cell: cellData });
           cIdx++;
         }
       }
@@ -138,12 +128,7 @@ function splitModelAndAnnotations(rawModel) {
     }
   }
 
-  return {
-    model,
-    location,
-    modNote: mods.join(" · "),
-    extraNotes: others.join(" · ")
-  };
+  return { model, location, modNote: mods.join(" · "), extraNotes: others.join(" · ") };
 }
 
 function parseWatchListGrid(grid, photoManifest) {
@@ -151,12 +136,10 @@ function parseWatchListGrid(grid, photoManifest) {
   const batchMap = new Map();
   let lastBatchId = "";
 
-  // Rows start at index 2 (Row 3 in sheet; Row 0 = headers, Row 1 = spacer)
   for (let i = 2; i < grid.length; i++) {
     const row = grid[i];
     if (!row || row.length < 18) continue;
 
-    // Stop before footer summary rows
     const discountLabel = row[16]?.text || "";
     if (discountLabel.includes("Watch List") || discountLabel.includes("Band & Bezel")) break;
     if (i > 670) break;
@@ -167,28 +150,21 @@ function parseWatchListGrid(grid, photoManifest) {
     const rawModel = row[2]?.text || "";
     const totalCell = parseMoneyField(row[17]?.text);
     const condText = row[5]?.text || "";
-
-    // Skip blank separator rows
     if (!rawModel && totalCell.amount === 0 && !condText) continue;
 
     const batchId = rawBatch || lastBatchId || "";
     const parsedModel = splitModelAndAnnotations(rawModel);
 
-    // Map embedded photo to GitHub Pages WebP path via manifest
     const imgSrc = row[1]?.imgSrc || "";
     const photoUrl = imgSrc && photoManifest[imgSrc] ? `./${photoManifest[imgSrc]}` : "";
 
     const itemGrade = row[4]?.text || "Pre-Owned";
-    const conditions = condText
-      ? condText.split(",").map((s) => s.trim()).filter(Boolean)
-      : [];
-
+    const conditions = condText ? condText.split(",").map((s) => s.trim()).filter(Boolean) : [];
     const purchaseDate = formatDateISO(row[6]?.text || "");
     const proxyService = row[7]?.text || "";
     const proxyUrl = row[7]?.href || "";
     const modelUrl = row[2]?.href || "";
 
-    const fxRate = parseFloat(row[8]?.text) || 0;
     const jpField = parseMoneyField(row[9]?.text);
     const qty = Math.max(1, parseInt(row[10]?.text || "1", 10) || 1);
     const unitField = parseMoneyField(row[11]?.text);
@@ -198,44 +174,46 @@ function parseWatchListGrid(grid, photoManifest) {
     const intlField = parseMoneyField(row[15]?.text);
     const discField = parseMoneyField(row[16]?.text);
 
+    const parsedFx = parseFloat(row[8]?.text) || 0;
+    const foreignPrice = jpField.isWeight ? 0 : jpField.amount;
+    const fxRate = parsedFx || (unitField.amount > 0 && foreignPrice > 0 ? round5(unitField.amount / foreignPrice) : 0);
+
     const saleStatusRaw = (row[18]?.text || "").trim();
     const salePriceField = parseMoneyField(row[19]?.text);
     const netProfitField = parseMoneyField(row[20]?.text);
-
     const isSold = saleStatusRaw.toLowerCase() === "sold" || salePriceField.amount > 0;
-    const lifecycleStatus = isSold
-      ? "Sold"
-      : parsedModel.location === "Cabinet"
-        ? "Keeper"
-        : "In Stock";
 
-    // Build initial custom label notes from modNote / extraNotes if present
-    const labelExtra = [parsedModel.modNote, parsedModel.extraNotes].filter(Boolean).join("\n");
+    // Extract Yahoo/Mercari auction ID from proxyUrl if available
+    const urlIdMatch = proxyUrl.match(/(?:aID=|auction\/|item\/|order=)([a-zA-Z0-9_-]{6,20})/i);
+    const orderId = urlIdMatch ? urlIdMatch[1] : "";
 
-    const rowNumber = i + 1;
-    const id = `w_${String(rowNumber).padStart(4, "0")}`;
+    const sheetRowNum = i; // Note: index 2 in grid = Row 2 in Google Sheet (Row 1 = header, index 1 = freezebar spacer)
+    const docRowNum = i + 1; // Preserve exact deterministic ID w_0003..w_0665 matching existing imports
+    const id = `w_${String(docRowNum).padStart(4, "0")}`;
 
-    const watchDoc = {
+    watches.push({
       id,
-      sortOrder: rowNumber,
+      sortOrder: docRowNum,
+      sheetRow: sheetRowNum,
       batchId,
       photoUrl,
-      model: parsedModel.model || `(Row ${rowNumber})`,
+      model: parsedModel.model || `(Row ${sheetRowNum})`,
       rawModel,
       modelUrl,
+      orderId,
       itemGrade: itemGrade === "Brand New" ? "Brand New" : "Pre-Owned",
       conditions,
       location: parsedModel.location,
       modNote: parsedModel.modNote,
       notes: parsedModel.extraNotes,
-      labelNotes: labelExtra,
+      labelNotes: [parsedModel.modNote, parsedModel.extraNotes].filter(Boolean).join("\n"),
       hasCustomHighlight: Boolean(row[2]?.isGrey || parsedModel.modNote),
       purchaseDate,
       proxyService,
       proxyUrl,
       fxRate,
       foreignCurrency: jpField.currency === "WEIGHT" ? "HKD" : jpField.amount > 0 ? jpField.currency : "JPY",
-      foreignPrice: jpField.isWeight ? 0 : jpField.amount,
+      foreignPrice,
       weightGrams: jpField.isWeight ? jpField.raw : "",
       qty,
       unitPriceHKD: unitField.amount,
@@ -249,19 +227,16 @@ function parseWatchListGrid(grid, photoManifest) {
       discount: Math.abs(discField.amount),
       discountCurrency: discField.currency === "JPY" ? "JPY" : "HKD",
       totalCost: totalCell.amount,
-      useManualTotal: true, // Preserve exact historical total from Google Sheet
+      useManualTotal: true,
       manualTotalCost: totalCell.amount,
-      autoCalcUnit: false,
-      lifecycleStatus,
+      lifecycleStatus: isSold ? "Sold" : parsedModel.location === "Cabinet" ? "Keeper" : "In Stock",
       salesPrice: isSold ? salePriceField.amount : 0,
       netProfit: isSold ? (netProfitField.amount || round2(salePriceField.amount - totalCell.amount)) : null,
       soldDate: "",
       salesChannel: "",
       buyer: "",
       importedFromSheet: true
-    };
-
-    watches.push(watchDoc);
+    });
 
     if (batchId) {
       if (!batchMap.has(batchId)) {
@@ -279,9 +254,7 @@ function parseWatchListGrid(grid, photoManifest) {
       const b = batchMap.get(batchId);
       b.watchCount += 1;
       b.totalIntlShipping = round2(b.totalIntlShipping + intlField.amount);
-      if (purchaseDate && (!b.latestDate || purchaseDate > b.latestDate)) {
-        b.latestDate = purchaseDate;
-      }
+      if (purchaseDate && (!b.latestDate || purchaseDate > b.latestDate)) b.latestDate = purchaseDate;
     }
   }
 
@@ -298,7 +271,6 @@ function parseBandBezelGrid(grid, photoManifest) {
 
     const item = (row[2]?.text || "").trim();
     const totalCell = parseMoneyField(row[16]?.text);
-    // Stop when reaching the raw Shopee URL notes section below row 108
     if (i > 110 && !item) continue;
     if (!item || item.startsWith("http") || item.startsWith("===")) continue;
     if (totalCell.amount === 0 && !(row[6]?.text || "").trim()) continue;
@@ -322,7 +294,6 @@ function parseBandBezelGrid(grid, photoManifest) {
     const salePriceField = parseMoneyField(row[18]?.text);
     const revenueField = parseMoneyField(row[19]?.text);
 
-    // Detect foreign price/currency (MY Shopee RM in col 8, WatchWAY £ in col 10, JPY in col 8)
     let foreignCurrency = "HKD";
     let foreignPrice = 0;
     let unitPriceHKD = unitField.amount;
@@ -374,7 +345,6 @@ function parseBandBezelGrid(grid, photoManifest) {
 
 export async function importWatchListZip(zipFile, onProgress) {
   const notify = (msg, pct) => typeof onProgress === "function" && onProgress(msg, pct);
-
   notify("Loading ZIP parser...", 5);
   const JSZip = await loadJSZip();
 
@@ -394,23 +364,20 @@ export async function importWatchListZip(zipFile, onProgress) {
   const bbEntry = zip.file("Band&Bezel.html") || Object.values(zip.files).find((f) => f.name.endsWith("Band&Bezel.html"));
 
   if (!wlEntry) {
-    throw new Error("Could not find 'Watch List.html' inside the ZIP file. Make sure you exported via File → Download → Web Page (.html).");
+    throw new Error("Could not find 'Watch List.html' inside the ZIP file.");
   }
 
-  notify("Parsing Watch List tab (660+ watches & hyperlinks)...", 30);
-  const wlHtml = await wlEntry.async("string");
-  const wlGrid = expandHtmlTableToGrid(wlHtml);
+  notify("Parsing Watch List tab...", 30);
+  const wlGrid = expandHtmlTableToGrid(await wlEntry.async("string"));
   const { watches, batches } = parseWatchListGrid(wlGrid, photoManifest);
 
   let parts = [];
   if (bbEntry) {
     notify("Parsing Band&Bezel tab...", 42);
-    const bbHtml = await bbEntry.async("string");
-    const bbGrid = expandHtmlTableToGrid(bbHtml);
+    const bbGrid = expandHtmlTableToGrid(await bbEntry.async("string"));
     parts = parseBandBezelGrid(bbGrid, photoManifest);
   }
 
-  // Batch-write to Cloud Firestore (max 500 ops per commit; use 350 for safety)
   const ops = [
     ...watches.map((w) => ({ col: "watches", id: w.id, data: w })),
     ...parts.map((p) => ({ col: "parts", id: p.id, data: p })),
@@ -429,20 +396,135 @@ export async function importWatchListZip(zipFile, onProgress) {
     await batch.commit();
   }
 
-  const withPhotos = watches.filter((w) => w.photoUrl).length;
-  const withLinks = watches.filter((w) => w.proxyUrl).length;
-
   notify("Import complete!", 100);
   return {
     watchCount: watches.length,
-    photoCount: withPhotos,
-    linkCount: withLinks,
+    photoCount: watches.filter((w) => w.photoUrl).length,
+    linkCount: watches.filter((w) => w.proxyUrl).length,
     partCount: parts.length,
     batchCount: batches.length
   };
 }
 
-// Export watches or parts as portable CSV
+// ==================== COLUMN C CELL NOTES IMPORTER (.xlsx OR Apps Script JSON) ====================
+// Google Sheets HTML export omits cell notes (black triangle). Excel (.xlsx) & Apps Script preserve 100% of them!
+
+export async function importCellNotesFromXlsx(xlsxFile, existingWatches, onProgress) {
+  const notify = (msg, pct) => typeof onProgress === "function" && onProgress(msg, pct);
+  notify("Loading .xlsx reader...", 10);
+  const JSZip = await loadJSZip();
+  const zip = await JSZip.loadAsync(xlsxFile);
+
+  notify("Reading Column C notes from xl/comments*.xml...", 30);
+  const commentFiles = Object.keys(zip.files).filter((n) => /^xl\/comments\d*\.xml$/i.test(n));
+  if (!commentFiles.length) {
+    throw new Error("No cell comments/notes XML found in this .xlsx file.");
+  }
+
+  // Pick the comments file belonging to Sheet 1 (Watch List -> comments1.xml) or largest C-column note count
+  const parser = new DOMParser();
+  let bestNotesByRow = {};
+  let bestCount = 0;
+
+  for (const cf of commentFiles) {
+    const xmlStr = await zip.file(cf).async("string");
+    const xmlDoc = parser.parseFromString(xmlStr, "application/xml");
+    const comments = [...xmlDoc.querySelectorAll("comment")];
+    const map = {};
+    let cCount = 0;
+    for (const cm of comments) {
+      const ref = cm.getAttribute("ref") || "";
+      const m = ref.match(/^C(\d+)$/i);
+      if (!m) continue;
+      const rowNum = parseInt(m[1], 10);
+      // Concatenate all <t> text nodes inside <text>
+      const txt = [...cm.querySelectorAll("text t")].map((t) => t.textContent || "").join("").trim();
+      if (txt) {
+        map[rowNum] = txt;
+        cCount++;
+      }
+    }
+    if (cCount > bestCount) {
+      bestCount = cCount;
+      bestNotesByRow = map;
+    }
+  }
+
+  if (bestCount === 0) {
+    throw new Error("No Column C cell notes found inside the .xlsx file.");
+  }
+
+  return await mergeCellNotesToFirestore(bestNotesByRow, existingWatches, notify);
+}
+
+export async function importCellNotesFromJson(jsonText, existingWatches, onProgress) {
+  const notify = (msg, pct) => typeof onProgress === "function" && onProgress(msg, pct);
+  let raw;
+  try {
+    raw = JSON.parse(jsonText);
+  } catch {
+    throw new Error("Invalid JSON. Please paste the full JSON output from Apps Script.");
+  }
+  const map = {};
+  if (Array.isArray(raw)) {
+    raw.forEach((item) => {
+      if (item && item.row && item.note) map[Number(item.row)] = String(item.note).trim();
+    });
+  } else if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw)) {
+      const rowNum = parseInt(String(k).replace(/^C/i, ""), 10);
+      if (Number.isFinite(rowNum) && String(v || "").trim()) map[rowNum] = String(v).trim();
+    }
+  }
+  if (!Object.keys(map).length) throw new Error("No valid row notes found in JSON.");
+  return await mergeCellNotesToFirestore(map, existingWatches, notify);
+}
+
+async function mergeCellNotesToFirestore(notesBySheetRow, existingWatches, notify) {
+  // Match Google Sheet row number (e.g. Row 638) -> Firestore watch ID
+  // Note: In Watch List.html, index 0 = Row 1 (Header), index 1 = freezebar, index 2 = Sheet Row 2 -> doc id w_0003 (sortOrder = sheetRow + 1)!
+  const byDocId = new Map(existingWatches.map((w) => [w.id, w]));
+  const updates = [];
+
+  for (const [rowKey, noteText] of Object.entries(notesBySheetRow)) {
+    const sheetRow = Number(rowKey);
+    // Check w_(sheetRow+1) first (standard HTML export offset with freeze spacer), fallback to w_(sheetRow)
+    const candA = `w_${String(sheetRow + 1).padStart(4, "0")}`;
+    const candB = `w_${String(sheetRow).padStart(4, "0")}`;
+    const target = byDocId.get(candA) || byDocId.get(candB);
+    if (!target) continue;
+
+    const parsed = parseCellNote(noteText);
+    const labelNotes = parsed.labelBullets.length
+      ? parsed.labelBullets.map((b) => `- ${b}`).join("\n")
+      : noteText;
+
+    const patch = {
+      cellNote: noteText,
+      labelNotes,
+      orderId: parsed.orderId || target.orderId || ""
+    };
+    updates.push({ id: target.id, patch });
+  }
+
+  if (!updates.length) {
+    throw new Error("Could not match any notes to existing watches. Import Watch List.zip first.");
+  }
+
+  const CHUNK = 350;
+  for (let i = 0; i < updates.length; i += CHUNK) {
+    const slice = updates.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    slice.forEach((u) => batch.set(doc(db, "watches", u.id), u.patch, { merge: true }));
+    const pct = 45 + Math.round(((i + slice.length) / updates.length) * 55);
+    notify(`Merging ${Math.min(i + slice.length, updates.length)} / ${updates.length} cell notes into Firestore...`, pct);
+    await batch.commit();
+  }
+
+  notify("Cell notes merged!", 100);
+  return { totalFound: Object.keys(notesBySheetRow).length, updatedCount: updates.length };
+}
+
 export function exportToCSV(rows, filename) {
   if (!rows || !rows.length) return;
   const headers = Object.keys(rows[0]);
@@ -450,11 +532,7 @@ export function exportToCSV(rows, filename) {
     const s = Array.isArray(v) ? v.join(", ") : v == null ? "" : String(v);
     return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const csv = [
-    headers.join(","),
-    ...rows.map((r) => headers.map((h) => esc(r[h])).join(","))
-  ].join("\r\n");
-
+  const csv = [headers.join(","), ...rows.map((r) => headers.map((h) => esc(r[h])).join(","))].join("\r\n");
   const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
