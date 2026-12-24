@@ -238,7 +238,6 @@ function syncSettingsUI() {
   $("set-cloud-name").value = state.settings.cloudinaryCloudName || "";
   $("set-upload-preset").value = state.settings.cloudinaryUploadPreset || "";
   $("set-cloud-folder").value = state.settings.cloudinaryFolder || "watch-list";
-  $("set-default-fx").value = state.settings.defaultFxRate || 0.052;
 
   const pill = $("cloudinary-status-pill");
   if (isCloudinaryConfigured(state.settings)) {
@@ -248,6 +247,34 @@ function syncSettingsUI() {
     pill.className = "chip chip-neutral";
     pill.textContent = "Not configured (using local WebP fallback)";
   }
+}
+
+// Fetch live daily FX rates (JPY, GBP, MYR -> HKD) cached for 6 hours in localStorage
+const FX_CACHE_KEY = "wl_live_fx_hkd_v1";
+const FX_FALLBACKS = { HKD: 1, JPY: 0.052, GBP: 10.0, MYR: 1.75, USD: 7.78 };
+
+async function getLiveFxToHKD(currency = "JPY", forceRefresh = false) {
+  const curr = String(currency || "JPY").toUpperCase();
+  if (curr === "HKD") return 1;
+
+  try {
+    if (!forceRefresh) {
+      const cached = JSON.parse(localStorage.getItem(FX_CACHE_KEY) || "null");
+      if (cached && cached.rates && Date.now() - cached.fetchedAt < 6 * 60 * 60 * 1000) {
+        if (cached.rates[curr]) return Number((1 / cached.rates[curr]).toFixed(5));
+      }
+    }
+    const res = await fetch("https://open.er-api.com/v6/latest/HKD");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (data?.result === "success" && data?.rates) {
+      localStorage.setItem(FX_CACHE_KEY, JSON.stringify({ fetchedAt: Date.now(), rates: data.rates }));
+      if (data.rates[curr]) return Number((1 / data.rates[curr]).toFixed(5));
+    }
+  } catch (err) {
+    console.warn("Live FX fetch failed, using fallback:", err);
+  }
+  return FX_FALLBACKS[curr] || 0.052;
 }
 
 function refreshDynamicFilterOptions() {
@@ -887,7 +914,13 @@ function openWatchModal(watchId = null) {
     $("wf-date").value = todayISO();
     $("wf-status").value = "Ordered";
     $("wf-proxy").value = "Funbid (Yahoo)";
-    $("wf-fx").value = state.settings.defaultFxRate || 0.052;
+    $("wf-fx").value = "";
+    getLiveFxToHKD("JPY").then((rate) => {
+      if (!$("wf-id").value && !$("wf-fx").value) {
+        $("wf-fx").value = rate;
+        recalculateWatchModal();
+      }
+    });
     $("wf-fee").value = "15.60";
     $("wf-fee-curr").value = "HKD";
     state.selectedConditions.add("Watch Only");
@@ -944,8 +977,13 @@ function applyProxyDefaults(proxyName) {
   $("wf-discount-curr").value = preset.feeCurrency;
   if (preset.currency === "HKD") {
     $("wf-fx").value = "1";
-  } else if (!$("wf-fx").value || $("wf-fx").value === "1") {
-    $("wf-fx").value = state.settings.defaultFxRate || 0.052;
+  } else {
+    getLiveFxToHKD(preset.currency).then((rate) => {
+      if ($("wf-foreign-curr").value === preset.currency) {
+        $("wf-fx").value = rate;
+        recalculateWatchModal();
+      }
+    });
   }
   if (!$("wf-id").value && preset.defaultFee > 0) {
     $("wf-fee").value = preset.defaultFee;
@@ -1489,6 +1527,14 @@ function wireEvents() {
     $(id).addEventListener("change", recalculateWatchModal);
   });
 
+  $("btn-fetch-live-fx").addEventListener("click", async () => {
+    const curr = $("wf-foreign-curr").value || "JPY";
+    const rate = await getLiveFxToHKD(curr, true);
+    $("wf-fx").value = rate;
+    state.autoUnitPriceLocked = false;
+    recalculateWatchModal();
+    toast(`Live ${curr} → HKD rate: ${rate}`, "success");
+  });
   $("btn-apply-tax10").addEventListener("click", () => {
     const unit = parseFloat($("wf-unit-hkd").value) || 0;
     if (unit > 0) {
@@ -1662,14 +1708,13 @@ function wireEvents() {
     const newSettings = {
       cloudinaryCloudName: $("set-cloud-name").value.trim(),
       cloudinaryUploadPreset: $("set-upload-preset").value.trim(),
-      cloudinaryFolder: $("set-cloud-folder").value.trim() || "watch-list",
-      defaultFxRate: parseFloat($("set-default-fx").value) || 0.052
+      cloudinaryFolder: $("set-cloud-folder").value.trim() || "watch-list"
     };
     try {
       await setDoc(doc(db, "settings", "app"), newSettings, { merge: true });
       state.settings = { ...state.settings, ...newSettings };
       syncSettingsUI();
-      toast("Cloud settings saved & synced!", "success");
+      toast("Cloudinary settings saved & synced!", "success");
     } catch (err) {
       toast(`Could not save settings: ${err.message}`, "error");
     }
