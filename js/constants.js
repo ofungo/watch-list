@@ -1,0 +1,220 @@
+// Shared domain constants matching the user's G-Shock Watch List & Band&Bezel workflow
+
+export const CONDITION_GROUPS = {
+  completeness: {
+    label: "Completeness",
+    color: "green",
+    tags: ["Watch Only", "w/ Box", "Full Set"]
+  },
+  wear: {
+    label: "Wear Grade",
+    color: "blue",
+    tags: [
+      "Like New Condition",
+      "Little Used Condition",
+      "Used Condition",
+      "Heavy Used Condition"
+    ]
+  },
+  bezelBand: {
+    label: "Bezel / Band",
+    color: "amber",
+    tags: ["No Bezel", "Bezel Broken", "No Band", "Band Broken"]
+  },
+  screen: {
+    label: "Glass / LCD",
+    color: "red",
+    tags: ["Faded LCD", "Scratched Glass", "No BackLight"]
+  },
+  critical: {
+    label: "Function / Other",
+    color: "dark",
+    tags: ["Cannot Power On", "Others"]
+  }
+};
+
+export const ALL_CONDITION_TAGS = Object.values(CONDITION_GROUPS).flatMap((g) =>
+  g.tags.map((tag) => ({ tag, color: g.color, group: g.label }))
+);
+
+export const TAG_COLOR_MAP = Object.fromEntries(
+  ALL_CONDITION_TAGS.map((t) => [t.tag.toLowerCase(), t.color])
+);
+
+export function getTagColor(tag) {
+  const key = String(tag || "").trim().toLowerCase();
+  if (TAG_COLOR_MAP[key]) return TAG_COLOR_MAP[key];
+  if (key.includes("box") || key.includes("full") || key.includes("watch only")) return "green";
+  if (key.includes("bezel") || key.includes("band")) return "amber";
+  if (key.includes("lcd") || key.includes("glass") || key.includes("backlight")) return "red";
+  if (key.includes("power") || key.includes("other") || key.includes("damage")) return "dark";
+  if (key.includes("condition") || key.includes("new") || key.includes("used")) return "blue";
+  return "neutral";
+}
+
+export const PROXY_SERVICES = [
+  { name: "Funbid (Yahoo)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6, defaultTaxRate: 0.1 },
+  { name: "Funbid (Mercari)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6, defaultTaxRate: 0 },
+  { name: "Funbid (Rakuten)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6, defaultTaxRate: 0 },
+  { name: "Funbid (Rakuma)", currency: "JPY", feeCurrency: "HKD", defaultFee: 15.6, defaultTaxRate: 0 },
+  { name: "Buyee (Yahoo)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500, defaultTaxRate: 0 },
+  { name: "Buyee (Mercari)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500, defaultTaxRate: 0 },
+  { name: "Buyee (Fleamarket)", currency: "JPY", feeCurrency: "JPY", defaultFee: 500, defaultTaxRate: 0 },
+  { name: "Mercari (ofungo)", currency: "JPY", feeCurrency: "JPY", defaultFee: 0, defaultTaxRate: 0 },
+  { name: "Mercari (meetfung)", currency: "JPY", feeCurrency: "JPY", defaultFee: 0, defaultTaxRate: 0 },
+  { name: "Carousell", currency: "HKD", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
+  { name: "FB Group", currency: "HKD", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
+  { name: "WatchWAY", currency: "GBP", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
+  { name: "Tiktox", currency: "GBP", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
+  { name: "MY Shopee", currency: "MYR", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 },
+  { name: "Other", currency: "HKD", feeCurrency: "HKD", defaultFee: 0, defaultTaxRate: 0 }
+];
+
+export const LIFECYCLE_STATUSES = [
+  { value: "Bidding", label: "Bidding", color: "neutral" },
+  { value: "Ordered", label: "Ordered", color: "blue" },
+  { value: "JP Warehouse", label: "JP Warehouse", color: "blue" },
+  { value: "In Transit", label: "In Transit", color: "amber" },
+  { value: "In Stock", label: "In Stock", color: "green" },
+  { value: "Restoring", label: "Restoring", color: "amber" },
+  { value: "Listed", label: "Listed", color: "blue" },
+  { value: "Sold", label: "Sold", color: "sold" },
+  { value: "Keeper", label: "Keeper", color: "dark" }
+];
+
+export const ITEM_GRADES = ["Pre-Owned", "Brand New"];
+
+export const SALES_CHANNELS = [
+  "Carousell",
+  "FB Group",
+  "Instagram",
+  "Direct / Meetup",
+  "eBay / Chrono24",
+  "Other"
+];
+
+export const CURRENCY_SYMBOLS = {
+  HKD: "$",
+  JPY: "¥",
+  GBP: "£",
+  MYR: "RM",
+  USD: "US$"
+};
+
+export function formatHKD(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return "$0.00";
+  const sign = n < 0 ? "-" : "";
+  return `${sign}$${Math.abs(n).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  })}`;
+}
+
+export function formatForeign(val, currency = "JPY") {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n === 0) return "";
+  const sym = CURRENCY_SYMBOLS[currency] || "";
+  const decimals = currency === "JPY" ? 0 : 2;
+  return `${sym}${n.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  })}`;
+}
+
+export function formatDateISO(dateStr) {
+  if (!dateStr) return "";
+  const s = String(dateStr).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  // Parse formats like 30-Aug-2026, 12-July-2023
+  const m = s.match(/^(\d{1,2})[-/\s]([A-Za-z]+)[-/\s](\d{4})$/);
+  if (m) {
+    const months = {
+      jan: "01", january: "01", feb: "02", february: "02", mar: "03", march: "03",
+      apr: "04", april: "04", may: "05", jun: "06", june: "06",
+      jul: "07", july: "07", aug: "08", august: "08", sep: "09", sept: "09", september: "09",
+      oct: "10", october: "10", nov: "11", november: "11", dec: "12", december: "12"
+    };
+    const mm = months[m[2].toLowerCase()];
+    if (mm) return `${m[3]}-${mm}-${m[1].padStart(2, "0")}`;
+  }
+  const d = new Date(s);
+  if (!Number.isNaN(d.getTime())) {
+    return d.toISOString().slice(0, 10);
+  }
+  return s;
+}
+
+export function formatDateDisplay(isoStr) {
+  if (!isoStr) return "—";
+  const m = String(isoStr).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return isoStr;
+  const names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const monthName = names[parseInt(m[2], 10) - 1] || m[2];
+  return `${m[3]}-${monthName}-${m[1]}`;
+}
+
+export function computeWatchCosts(item) {
+  const fx = Number(item.fxRate) || 0;
+  const qty = Math.max(1, Number(item.qty) || 1);
+  const foreignPrice = Number(item.foreignPrice) || 0;
+  const foreignCurrency = item.foreignCurrency || "JPY";
+
+  // If HKD unitPrice is explicitly provided and foreignPrice is 0, keep unitPrice;
+  // otherwise compute from foreignPrice * fx when fx > 0
+  let unitPriceHKD = Number(item.unitPriceHKD) || 0;
+  if (foreignCurrency === "HKD") {
+    if (foreignPrice > 0 && unitPriceHKD === 0) unitPriceHKD = foreignPrice;
+  } else if (foreignPrice > 0 && fx > 0 && item.autoCalcUnit !== false) {
+    unitPriceHKD = round2(foreignPrice * fx);
+  }
+
+  const feeRaw = Number(item.serviceFee) || 0;
+  const feeHKD = item.serviceFeeCurrency === "JPY" && fx > 0 ? round2(feeRaw * fx) : feeRaw;
+
+  const taxRaw = Number(item.tax) || 0;
+  const taxHKD = item.taxCurrency === "JPY" && fx > 0 ? round2(taxRaw * fx) : taxRaw;
+
+  const localRaw = Number(item.localShipping) || 0;
+  const localHKD = item.localShippingCurrency === "JPY" && fx > 0 ? round2(localRaw * fx) : localRaw;
+
+  const intlHKD = Number(item.intlShipping) || 0;
+
+  const discRaw = Math.abs(Number(item.discount) || 0);
+  const discHKD = item.discountCurrency === "JPY" && fx > 0 ? round2(discRaw * fx) : discRaw;
+
+  const computedTotal = round2(unitPriceHKD + feeHKD + taxHKD + localHKD + intlHKD - discHKD);
+  const totalCost =
+    item.manualTotalCost != null && item.manualTotalCost !== "" && item.useManualTotal
+      ? Number(item.manualTotalCost)
+      : computedTotal;
+
+  const salesPrice = Number(item.salesPrice) || 0;
+  const isSold = item.lifecycleStatus === "Sold" || salesPrice > 0;
+  const netProfit = isSold ? round2(salesPrice - totalCost) : null;
+  const roiPct = isSold && totalCost > 0 ? round2((netProfit / totalCost) * 100) : null;
+
+  return {
+    qty,
+    unitPriceHKD,
+    feeHKD,
+    taxHKD,
+    localHKD,
+    intlHKD,
+    discHKD,
+    totalCost,
+    netProfit,
+    roiPct
+  };
+}
+
+export function round2(n) {
+  return Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+}
+
+export function parseBatchSortKey(batchId) {
+  const s = String(batchId || "").replace(/^#/, "").trim();
+  const num = parseFloat(s);
+  if (!Number.isNaN(num)) return num;
+  return -1;
+}
