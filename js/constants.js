@@ -252,3 +252,33 @@ export function parseBatchSortKey(batchId) {
   if (!Number.isNaN(num)) return num;
   return -1;
 }
+
+// Custom bezel/band/dyed colorway presets matching user's Google Sheet Column C palette
+export const CUSTOM_COLOR_PRESETS = [
+  { hex: "", label: "None" },
+  { hex: "#434343", label: "Black Bezel" },
+  { hex: "#999999", label: "Grey / Metal" },
+  { hex: "#cccccc", label: "Light Grey" },
+  { hex: "#f3f3f3", label: "Transparent" },
+  { hex: "#ff0000", label: "Red" },
+  { hex: "#cc4125", label: "Brown-Red" },
+  { hex: "#e06666", label: "Orange-Red" },
+  { hex: "#ead1dc", label: "Pink" },
+  { hex: "#ffef2e", label: "Yellow" },
+  { hex: "#e3f781", label: "Yellow-Green" },
+  { hex: "#b6d7a8", label: "Green" },
+  { hex: "#ace6de", label: "Tiffany" },
+  { hex: "#acdeff", label: "Light Blue" },
+  { hex: "#3c78d8", label: "Deep Blue" },
+  { hex: "#d9d2e9", label: "Purple" }
+];
+
+export function hexToRgba(hex, alpha = 0.14) {
+  const clean = String(hex || "").replace("#", "").trim();
+  if (!/^[0-9a-fA-F]{6}$/.test(clean)) return "transparent";
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+

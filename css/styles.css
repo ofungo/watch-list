@@ -1743,10 +1743,258 @@ tr.batch-group-row td {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 11px 14px;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 14px;
   border-top: 1px solid var(--border);
   background: var(--surface-subtle);
-  font-size: 12.5px;
+  font-size: 12px;
+}
+
+.pagination-bar.top {
+  border-top: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.page-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.page-size-select {
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.page-num-btn {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.page-num-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+.page-num-btn.active {
+  background: #0f172a;
+  border-color: #0f172a;
+  color: #ffffff;
+}
+[data-theme="dark"] .page-num-btn.active {
+  background: #2563eb;
+  border-color: #2563eb;
+}
+
+/* ==================== HIGHLIGHTED TOTAL COST & SALES COLUMNS ==================== */
+table.data-table thead th.col-total-cost {
+  background: #fef3c7;
+  color: #92400e;
+  border-left: 1.5px solid #fcd34d;
+  border-right: 1.5px solid #fcd34d;
+}
+table.data-table tbody td.col-total-cost {
+  background: #fffbeb;
+  color: #92400e;
+  font-weight: 800;
+  font-size: 13px;
+  border-left: 1.5px solid #fde68a;
+  border-right: 1.5px solid #fde68a;
+}
+table.data-table tbody tr:hover td.col-total-cost {
+  background: #fef3c7;
+}
+
+[data-theme="dark"] table.data-table thead th.col-total-cost {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border-left: 1.5px solid rgba(245, 158, 11, 0.4);
+  border-right: 1.5px solid rgba(245, 158, 11, 0.4);
+}
+[data-theme="dark"] table.data-table tbody td.col-total-cost {
+  background: rgba(245, 158, 11, 0.09);
+  color: #fbbf24;
+  border-left: 1.5px solid rgba(245, 158, 11, 0.25);
+  border-right: 1.5px solid rgba(245, 158, 11, 0.25);
+}
+[data-theme="dark"] table.data-table tbody tr:hover td.col-total-cost {
+  background: rgba(245, 158, 11, 0.16);
+}
+
+table.data-table tbody td.col-sales-sold {
+  background: rgba(22, 163, 74, 0.07);
+}
+[data-theme="dark"] table.data-table tbody td.col-sales-sold {
+  background: rgba(34, 197, 94, 0.1);
+}
+
+/* ==================== CUSTOM COLORWAY (COLUMN C) ==================== */
+td.model-td {
+  position: relative;
+}
+
+td.model-td-colored {
+  box-shadow: inset 5px 0 0 var(--custom-color);
+  background: var(--custom-tint);
+  padding-left: 12px !important;
+}
+
+.color-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(15, 23, 42, 0.28);
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+[data-theme="dark"] .color-dot {
+  border-color: rgba(255, 255, 255, 0.45);
+}
+
+.color-swatch-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.color-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--surface);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.color-swatch-btn.selected {
+  border-color: var(--brand-blue);
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22);
+}
+
+/* ==================== HOVER NOTE TRIANGLE & FLOATING CARDS ==================== */
+.note-corner {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 11px 11px 0;
+  border-color: transparent #f59e0b transparent transparent;
+  pointer-events: none;
+}
+
+.note-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  margin-left: 4px;
+  transition: background 0.12s, border-color 0.12s;
+}
+.note-btn.has-note {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.note-btn:hover {
+  border-color: var(--brand-blue);
+  color: var(--brand-blue);
+}
+
+.floating-hover-card {
+  position: fixed;
+  z-index: 108;
+  pointer-events: none;
+  width: 300px;
+  max-width: 90vw;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-top: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 11px 13px;
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.floating-hover-card.cost-card {
+  border-top-color: var(--brand-blue);
+  width: 245px;
+}
+
+.hover-note-body {
+  white-space: pre-line;
+  margin-top: 6px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.cost-breakdown-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+.cost-breakdown-row.total {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
+  font-weight: 800;
+  color: var(--accent-dark);
+}
+
+/* ==================== MERGED LUMP-SUM PACKAGES ==================== */
+.pkg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--brand-blue-soft);
+  color: var(--brand-blue);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+td.pkg-merged-cell {
+  vertical-align: middle !important;
+  border-top: 1px solid var(--border);
+  border-bottom: 1.5px solid var(--brand-blue-soft);
+}
+
+tr.row-pkg-member td:first-child {
+  box-shadow: inset 3px 0 0 var(--brand-blue);
+}
+tr.row-pkg-leader td:first-child {
+  box-shadow: inset 3px 0 0 var(--brand-blue);
 }
 
 /* ==================== PRINT MEDIA RULES ==================== */

@@ -127,7 +127,7 @@
           <div class="toolbar-row">
             <div class="search-box">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input id="wl-search" type="search" placeholder="Search model (DW-6300), #batch, order ID (b1241...), @Cabinet, notes..." autocomplete="off" />
+              <input id="wl-search" name="watch_filter_query" type="text" readonly autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="Search model (DW-6300), #batch, order ID (b1241...), @Cabinet, notes..." />
             </div>
 
             <select id="wl-filter-batch" class="filter-select" aria-label="Filter by Batch">
@@ -147,6 +147,11 @@
               <option value="">All Conditions</option>
             </select>
 
+            <select id="wl-filter-color" class="filter-select" aria-label="Filter by Custom Colorway" style="min-width:120px;">
+              <option value="">All Colors</option>
+              <option value="ANY_CUSTOM">Custom Mod Only</option>
+            </select>
+
             <select id="wl-sort" class="filter-select" aria-label="Sort watches">
               <option value="batch-desc">Sort: Batch # (High → Low)</option>
               <option value="newest">Sort: Latest Added</option>
@@ -162,6 +167,11 @@
               <input id="wl-group-batches" type="checkbox" checked /> Group by Batch
             </label>
 
+            <div class="segmented" role="group" aria-label="Columns density">
+              <button id="btn-cols-compact" class="active" type="button" title="Clean 3-column prices with hover breakdown">Compact</button>
+              <button id="btn-cols-detailed" type="button" title="All 8 inline-editable fee/tax/shipping columns">Detailed</button>
+            </div>
+
             <div class="segmented" role="group" aria-label="Layout toggle">
               <button id="btn-view-table" class="active" type="button">Table</button>
               <button id="btn-view-grid" type="button">Cards</button>
@@ -171,7 +181,7 @@
           <div class="toolbar-row" style="justify-content: space-between;">
             <div id="wl-result-meta" style="font-size:12px; color:var(--ink-secondary); font-weight:600;"></div>
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-              <span style="font-size:11.5px; color:var(--ink-muted);">Tip: Click any highlighted cell to edit inline · Enter to save · Esc to cancel</span>
+              <span style="font-size:11.5px; color:var(--ink-muted);">Hover 📝 for Order ID &amp; Notes · Click 📝 to edit · Click price/model for inline edit</span>
               <button id="btn-queue-filtered" class="btn btn-xs" type="button">🖨 Queue Filtered Labels</button>
               <button id="btn-reset-filters" class="btn btn-ghost btn-xs" type="button">Reset Filters</button>
             </div>
@@ -180,29 +190,10 @@
 
         <!-- Full-Width Table View -->
         <div id="wl-table-shell" class="table-shell">
+          <div id="wl-pagination-top" class="pagination-bar top"></div>
           <div class="table-scroll">
             <table class="data-table">
-              <thead>
-                <tr>
-                  <th style="width:48px;">#ID</th>
-                  <th style="width:58px;">Photo</th>
-                  <th style="min-width:190px;">Model / Order ID &amp; Remarks</th>
-                  <th style="min-width:210px;">Grade &amp; Condition</th>
-                  <th style="min-width:130px;">Date &amp; Proxy</th>
-                  <th class="col-num">JP Price</th>
-                  <th class="col-num">Unit HK$</th>
-                  <th class="col-num">Ex.Rate</th>
-                  <th class="col-num">Fee</th>
-                  <th class="col-num">Tax</th>
-                  <th class="col-num">Local</th>
-                  <th class="col-num">Intl</th>
-                  <th class="col-num">Disc</th>
-                  <th class="col-num">Total Cost</th>
-                  <th style="min-width:105px;">Status</th>
-                  <th class="col-num">Sales / Profit</th>
-                  <th style="text-align:right; width:92px;">Actions</th>
-                </tr>
-              </thead>
+              <thead id="wl-thead"></thead>
               <tbody id="wl-tbody"></tbody>
             </table>
           </div>
@@ -211,6 +202,7 @@
 
         <!-- Card Grid View -->
         <div id="wl-grid-shell" class="hidden">
+          <div id="wl-grid-pagination-top" class="pagination-bar" style="margin-bottom:14px; border:1px solid var(--border); border-radius:var(--radius-md);"></div>
           <div id="wl-grid" class="watch-grid"></div>
           <div id="wl-grid-pagination" class="pagination-bar" style="margin-top:14px; border:1px solid var(--border); border-radius:var(--radius-md);"></div>
         </div>
@@ -225,7 +217,7 @@
             <div style="display:flex; gap:8px; flex:1; flex-wrap:wrap;">
               <div class="search-box">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                <input id="parts-search" type="search" placeholder="Search Band / Bezel / Model (e.g. GW-9400, DW-81xx, Kermit)..." />
+                <input id="parts-search" name="parts_filter_query" type="text" readonly autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="Search Band / Bezel / Model (e.g. GW-9400, DW-81xx, Kermit)..." />
               </div>
               <select id="parts-filter-status" class="filter-select">
                 <option value="">All Statuses</option>
@@ -637,7 +629,7 @@
           <div id="wf-condition-picker" class="chips-wrap"></div>
         </div>
 
-        <!-- Location, Mods & Cell/Label Notes -->
+        <!-- Location, Mods, Custom Colorway & Cell/Label Notes -->
         <div class="form-grid">
           <div class="field">
             <label for="wf-location">Storage Location (e.g. Cabinet, Box A)</label>
@@ -648,7 +640,14 @@
             <input id="wf-mod-note" type="text" placeholder="e.g. Custom Black Bezel, w/ DW-8201GF-8 B&B" />
           </div>
           <div class="field span-2">
-            <label for="wf-label-notes">Cell Notes / Print Label Remarks (1 bullet per line — appears on A4 cut-out label)</label>
+            <label>Custom Bezel / Band Colorway (Column C Color Tag)</label>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <div id="wf-color-picker" class="color-swatch-grid"></div>
+              <input id="wf-custom-color" type="color" value="#ffffff" title="Pick any custom hex color" style="width:36px; height:28px; padding:2px; cursor:pointer;" />
+            </div>
+          </div>
+          <div class="field span-2">
+            <label for="wf-label-notes">Cell Notes / Print Label Remarks (1 bullet per line — appears on Hover Card &amp; A4 Label)</label>
             <textarea id="wf-label-notes" rows="3" placeholder="- w/ Tin Can Only&#10;- B&amp;B turned yellow&#10;- Used Condition"></textarea>
           </div>
         </div>
@@ -659,20 +658,27 @@
             <span>Cost Calculator (Enter Paid HK$ + Foreign Price → Auto Ex.Rate)</span>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
               <button id="btn-apply-tax10" class="btn btn-xs" type="button">+10% JP Tax</button>
-              <button id="btn-lot-split-toggle" class="btn btn-xs" type="button">Split Multi-Watch Lot</button>
+              <button id="btn-lot-split-toggle" class="btn btn-xs" type="button">Multi-Watch Package / Lot</button>
             </div>
           </div>
 
           <div id="lot-split-helper" class="hidden" style="margin-bottom:10px; padding:10px; background:var(--surface); border:1px solid var(--border); border-radius:6px;">
-            <div style="font-size:12px; font-weight:600; margin-bottom:6px;">Multi-Watch Bundle Splitter (creates N equal-cost watches in one save):</div>
+            <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Multi-Watch Package / Lot Helper:</div>
             <div class="form-grid-3">
               <div class="field">
-                <label for="wf-lot-count">Watches in Lot</label>
+                <label for="wf-lot-count">Watches in Order</label>
                 <input id="wf-lot-count" type="number" min="1" max="30" value="1" />
               </div>
               <div class="field span-2">
-                <label for="wf-lot-models">Extra Model Names (comma-separated, optional)</label>
-                <input id="wf-lot-models" type="text" placeholder="e.g. DW-9200K-7T, MRG-210-7, GA-200-1A" />
+                <label for="wf-lot-mode">Cost Handling Mode</label>
+                <select id="wf-lot-mode">
+                  <option value="package">Lump-Sum Package (1 merged price for all N watches — like Rows 239–241)</option>
+                  <option value="split">Split Cost Equally across all N watches</option>
+                </select>
+              </div>
+              <div class="field span-3">
+                <label for="wf-lot-models">Other Model Numbers in this Package/Lot (comma-separated)</label>
+                <input id="wf-lot-models" type="text" placeholder="e.g. BGW-100WC-7T, BGW-100-1" />
               </div>
             </div>
           </div>
@@ -939,6 +945,29 @@
       <button id="btn-save-chip-popover" class="btn btn-primary btn-xs" type="button">Save Chips</button>
     </div>
   </div>
+
+  <!-- ==================== INLINE NOTE / ORDER ID POPOVER ==================== -->
+  <div id="note-popover" class="chip-popover hidden" style="width:360px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <strong id="note-popover-title" style="font-size:12.5px;">Order ID &amp; Remarks</strong>
+      <button id="btn-close-note-popover" class="btn btn-ghost btn-xs" type="button">✕</button>
+    </div>
+    <div class="field" style="margin-bottom:8px;">
+      <label for="np-order-id">Order / Auction ID</label>
+      <input id="np-order-id" type="text" placeholder="e.g. b1241124919" />
+    </div>
+    <div class="field" style="margin-bottom:10px;">
+      <label for="np-notes">Cell Notes / Print Label Bullets</label>
+      <textarea id="np-notes" rows="4" placeholder="- w/ Tin Can Only&#10;- B&amp;B turned yellow&#10;- Used Condition"></textarea>
+    </div>
+    <div style="display:flex; justify-content:flex-end; gap:6px;">
+      <button id="btn-save-note-popover" class="btn btn-primary btn-xs" type="button">Save Note</button>
+    </div>
+  </div>
+
+  <!-- ==================== FLOATING HOVER NOTE & COST CARDS ==================== -->
+  <div id="note-hover-card" class="floating-hover-card hidden" aria-hidden="true"></div>
+  <div id="cost-hover-card" class="floating-hover-card cost-card hidden" aria-hidden="true"></div>
 
   <!-- ==================== HOVER ZOOM & FULLSCREEN LIGHTBOX ==================== -->
   <div id="hover-preview" class="hover-preview hidden" aria-hidden="true">
