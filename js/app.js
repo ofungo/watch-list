@@ -36,7 +36,16 @@ import {
 } from "./constants.js";
 
 import { uploadWatchPhoto, isCloudinaryConfigured, getPhotoUrl } from "./cloudinary.js";
-import { parseOrderText, runBrowserOCR, runGeminiVisionOCR, parseBulkPastedTableWithMeta, runBulkFileExtract } from "./ocr.js";
+import {
+  parseOrderText,
+  runBrowserOCR,
+  runGeminiVisionOCR,
+  parseBulkPastedTableWithMeta,
+  runBulkFileExtract,
+  splitEqualExact,
+  splitProportionalExact,
+  applyFunbidSharedOrderSplits
+} from "./ocr.js";
 import {
   importWatchListZip,
   importCellNotesFromXlsx,
@@ -86,6 +95,7 @@ const state = {
   popoverConditions: new Set(),
   notePopoverWatchId: null,
   costPopoverWatchId: null,
+  bkSplitPopoverIdx: null,
   bulkRows: []
 };
 
@@ -123,6 +133,7 @@ function closeModal(id, force = false) {
     if (!confirm("You have unsaved changes. Discard and close?")) return;
   }
   if (id === "watch-modal") state.watchFormDirty = false;
+  if (id === "bulk-modal") $("bk-split-popover").classList.add("hidden");
   $(id).classList.add("hidden");
   if (!document.querySelector(".modal-backdrop:not(.hidden)")) {
     document.body.style.overflow = "";
@@ -513,7 +524,7 @@ function renderTableHeader() {
   if (isDetailed) {
     $("wl-thead").innerHTML = `
       <tr>
-        <th style="width:48px;">#ID</th>
+        <th style="width:64px;">#ID</th>
         <th style="width:56px;">Photo</th>
         <th style="min-width:190px;">Model &amp; Colorway</th>
         <th style="min-width:205px;">Grade &amp; Condition</th>
@@ -535,13 +546,13 @@ function renderTableHeader() {
   } else {
     $("wl-thead").innerHTML = `
       <tr>
-        <th style="width:50px;">#ID</th>
+        <th style="width:64px;">#ID</th>
         <th style="width:58px;">Photo</th>
         <th style="min-width:220px;">Model &amp; Colorway</th>
         <th style="min-width:240px;">Grade &amp; Condition</th>
         <th style="min-width:140px;">Date &amp; Proxy</th>
         <th class="col-num" style="min-width:130px;">JP / Paid HK$</th>
-        <th class="col-num col-total-cost" style="min-width:178px;">Total Cost</th>
+        <th class="col-num col-total-cost" style="white-space:nowrap;">Total Cost</th>
         <th style="min-width:110px;">Status</th>
         <th class="col-num" style="min-width:115px;">Sales / Profit</th>
         <th style="text-align:right; width:92px;">Actions</th>
@@ -552,37 +563,37 @@ function renderTableHeader() {
 
 function buildCompactCostStackHTML(w) {
   const id = escHtml(w.id);
-  const pills = [];
+  const parts = [];
   if (Number(w.serviceFee) > 0) {
-    pills.push(
-      `<span class="inline-cell cost-pill" data-inline-edit="serviceFee" data-type="num" data-id="${id}" title="Click to edit Service Fee">+Fee ${escHtml(fmtShortMoney(w.serviceFee, w.serviceFeeCurrency || "HKD"))}</span>`
+    parts.push(
+      `<span class="inline-cell cost-sub-item" data-inline-edit="serviceFee" data-type="num" data-id="${id}" title="Click to edit Service Fee">Fee ${escHtml(fmtShortMoney(w.serviceFee, w.serviceFeeCurrency || "HKD"))}</span>`
     );
   }
   if (Number(w.tax) > 0) {
-    pills.push(
-      `<span class="inline-cell cost-pill" data-inline-edit="tax" data-type="num" data-id="${id}" title="Click to edit Tax">+Tax ${escHtml(fmtShortMoney(w.tax, w.taxCurrency || "HKD"))}</span>`
+    parts.push(
+      `<span class="inline-cell cost-sub-item" data-inline-edit="tax" data-type="num" data-id="${id}" title="Click to edit Tax">Tax ${escHtml(fmtShortMoney(w.tax, w.taxCurrency || "HKD"))}</span>`
     );
   }
   if (Number(w.localShipping) > 0) {
-    pills.push(
-      `<span class="inline-cell cost-pill" data-inline-edit="localShipping" data-type="num" data-id="${id}" title="Click to edit Local Shipping">+Loc ${escHtml(fmtShortMoney(w.localShipping, w.localShippingCurrency || "HKD"))}</span>`
+    parts.push(
+      `<span class="inline-cell cost-sub-item" data-inline-edit="localShipping" data-type="num" data-id="${id}" title="Click to edit Local Shipping">Loc ${escHtml(fmtShortMoney(w.localShipping, w.localShippingCurrency || "HKD"))}</span>`
     );
   }
   if (Number(w.intlShipping) > 0) {
-    pills.push(
-      `<span class="inline-cell cost-pill" data-inline-edit="intlShipping" data-type="num" data-id="${id}" title="Click to edit Intl Shipping">+Intl ${escHtml(fmtShortMoney(w.intlShipping))}</span>`
+    parts.push(
+      `<span class="inline-cell cost-sub-item" data-inline-edit="intlShipping" data-type="num" data-id="${id}" title="Click to edit Intl Shipping">Intl ${escHtml(fmtShortMoney(w.intlShipping))}</span>`
     );
   }
   const discVal = Math.abs(Number(w.discount) || 0);
   if (discVal > 0) {
-    pills.push(
-      `<span class="inline-cell cost-pill cost-pill-disc" data-inline-edit="discount" data-type="num" data-id="${id}" title="Click to edit Discount">-Disc ${escHtml(fmtShortMoney(discVal, w.discountCurrency || "HKD"))}</span>`
+    parts.push(
+      `<span class="inline-cell cost-sub-item cost-sub-disc" data-inline-edit="discount" data-type="num" data-id="${id}" title="Click to edit Discount">-Disc ${escHtml(fmtShortMoney(discVal, w.discountCurrency || "HKD"))}</span>`
     );
   }
-  return pills.join("");
+  return parts.join(`<span class="cost-sep"> · </span>`);
 }
 
-function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: false, leaderCost: 0 }) {
+function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: false, leaderCost: 0 }, ogContext = null) {
   const isDetailed = state.columnsMode === "detailed";
   const isSold = w.lifecycleStatus === "Sold";
   const thumb = w.photoUrl ? getPhotoUrl(w.photoUrl, "thumb") : "";
@@ -614,6 +625,11 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
   // Package classes & merged attributes
   const rowClasses = [isSold ? "row-sold" : ""];
   if (w.packageId) rowClasses.push(w.packageRole === "leader" ? "row-pkg-leader" : "row-pkg-member");
+  if (ogContext?.isGrouped) {
+    rowClasses.push("og-row", `og-${ogContext.type}`, `og-${ogContext.pos}`);
+    if (ogContext.cusp) rowClasses.push(`og-cusp-${ogContext.cusp}`);
+  }
+  const ogKeyAttr = ogContext?.isGrouped ? `data-og-key="${escHtml(ogContext.key)}"` : "";
   const rsAttr = pkgContext.span > 1 ? `rowspan="${pkgContext.span}"` : "";
   const mergedTdClass = pkgContext.span > 1 ? "pkg-merged-cell" : "";
 
@@ -672,7 +688,7 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
         <td ${rsAttr} class="col-num col-total-cost ${mergedTdClass}">${formatHKD(w.totalCost)}</td>
       `;
     } else {
-      // Compact 3-column financial view (JP / Paid HK$ + Gold Total Cost with stacked editable micro-chips & quick + popover!)
+      // Compact 3-column financial view (JP / Paid HK$ + Bold Gold Total Cost with single-line editable subline!)
       const costStackHTML = buildCompactCostStackHTML(w);
       financialCellsHTML = `
         ${dateProxyCell}
@@ -693,15 +709,22 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
             <button type="button" class="cost-add-btn" data-open-cost="${escHtml(w.id)}" title="Quick edit Fee / Tax / Local / Intl / Discount">+</button>
           </div>
           ${w.packageRole === "leader" && w.packageSize > 1 ? `<div style="font-size:10px; font-weight:600; opacity:0.85;">Lump Sum (${w.packageSize})</div>` : ""}
-          ${costStackHTML ? `<div class="cost-stack">${costStackHTML}</div>` : ""}
+          ${costStackHTML ? `<div class="cost-subline">${costStackHTML}</div>` : ""}
         </td>
       `;
     }
   }
 
+  const batchCellHTML = ogContext?.isGrouped
+    ? `<td class="col-batch-id og-cell" title="${escHtml(`${ogContext.type === "lot" ? "Same Auction Lot" : "Same Funbid Order"}: ${ogContext.label} (${ogContext.size} watches · Combined Total ${formatHKD(ogContext.groupTotalCost)})`)}">
+        <span class="batch-pill">${w.batchId ? "#" + escHtml(w.batchId) : "—"}</span>
+        <div class="og-index-tag">${ogContext.index}/${ogContext.size}</div>
+      </td>`
+    : `<td class="col-batch-id"><span class="batch-pill">${w.batchId ? "#" + escHtml(w.batchId) : "—"}</span></td>`;
+
   return `
-    <tr class="${rowClasses.join(" ")}" data-watch-row="${escHtml(w.id)}">
-      <td><span class="batch-pill">${w.batchId ? "#" + escHtml(w.batchId) : "—"}</span></td>
+    <tr class="${rowClasses.join(" ")}" data-watch-row="${escHtml(w.id)}" ${ogKeyAttr}>
+      ${batchCellHTML}
       <td>
         ${
           thumb
@@ -787,6 +810,68 @@ function computePackageSpans(items) {
       contexts[i].span = span;
       i += span - 1;
     }
+  }
+  return contexts;
+}
+
+// Compute consecutive order/lot curly-bracket ({) grouping for independent watches
+function getOrderGroupMeta(w) {
+  if (w.packageId) return null; // Lump-sum packages already use merged rowspan + Pack badge
+  if (w.orderGroupId) {
+    return {
+      key: String(w.orderGroupId),
+      type: w.orderGroupType === "order" ? "order" : "lot",
+      label: String(w.orderGroupLabel || w.orderId || w.funbidOrderNo || "Order")
+    };
+  }
+  const oid = String(w.orderId || "").trim();
+  if (oid) {
+    return {
+      key: `aid_${w.batchId || ""}_${oid.toLowerCase()}`,
+      type: "lot",
+      label: oid
+    };
+  }
+  return null;
+}
+
+function computeOrderGroupSpans(items) {
+  const contexts = items.map(() => null);
+  let i = 0;
+  while (i < items.length) {
+    const meta = getOrderGroupMeta(items[i]);
+    if (!meta) {
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    while (j < items.length) {
+      const next = getOrderGroupMeta(items[j]);
+      if (!next || next.key !== meta.key) break;
+      j += 1;
+    }
+    const len = j - i;
+    if (len >= 2) {
+      const groupTotalCost = round2(items.slice(i, j).reduce((s, w) => s + (Number(w.totalCost) || 0), 0));
+      for (let k = 0; k < len; k++) {
+        const pos = k === 0 ? "start" : k === len - 1 ? "end" : "mid";
+        let cusp = "";
+        if (len % 2 === 0 && k === len / 2 - 1) cusp = "bottom";
+        else if (len % 2 === 1 && k === Math.floor(len / 2)) cusp = "mid";
+        contexts[i + k] = {
+          isGrouped: true,
+          key: meta.key,
+          type: meta.type,
+          label: meta.label,
+          size: len,
+          index: k + 1,
+          pos,
+          cusp,
+          groupTotalCost
+        };
+      }
+    }
+    i = j;
   }
   return contexts;
 }
@@ -943,15 +1028,17 @@ function renderWatchesView() {
 
         if (!isCollapsed) {
           const pkgContexts = computePackageSpans(g.items);
+          const ogContexts = computeOrderGroupSpans(g.items);
           g.items.forEach((w, idx) => {
-            htmlParts.push(renderWatchRowHTML(w, inQueueSet, pkgContexts[idx]));
+            htmlParts.push(renderWatchRowHTML(w, inQueueSet, pkgContexts[idx], ogContexts[idx]));
           });
         }
       }
       $("wl-tbody").innerHTML = htmlParts.join("");
     } else {
       const pkgContexts = computePackageSpans(pageItems);
-      $("wl-tbody").innerHTML = pageItems.map((w, idx) => renderWatchRowHTML(w, inQueueSet, pkgContexts[idx])).join("");
+      const ogContexts = computeOrderGroupSpans(pageItems);
+      $("wl-tbody").innerHTML = pageItems.map((w, idx) => renderWatchRowHTML(w, inQueueSet, pkgContexts[idx], ogContexts[idx])).join("");
     }
 
     $("wl-pagination-top").innerHTML = paginationHTML;
@@ -1320,19 +1407,189 @@ function recalculateBulkIntlSplit() {
   const totalIntl = parseFloat($("bk-intl-total").value) || 0;
   const mode = $("bk-split-mode").value;
   if (!state.bulkRows.length) return;
-  const totalWt = state.bulkRows.reduce((s, r) => s + (Number(r.weightKg) || 0), 0);
-  state.bulkRows.forEach((r) => {
-    if (totalIntl > 0) {
-      r.intlShipping =
-        mode === "weight" && totalWt > 0 && Number(r.weightKg) > 0
-          ? round2((Number(r.weightKg) / totalWt) * totalIntl)
-          : round2(totalIntl / state.bulkRows.length);
-    } else {
-      r.intlShipping = 0;
-    }
+  const weights = state.bulkRows.map((r) => Math.max(0, Number(r.weightKg) || 0));
+  const shares =
+    totalIntl > 0
+      ? mode === "weight" && weights.some((w) => w > 0)
+        ? splitProportionalExact(totalIntl, weights, 2)
+        : splitEqualExact(totalIntl, state.bulkRows.length, 2)
+      : state.bulkRows.map(() => 0);
+
+  state.bulkRows.forEach((r, idx) => {
+    r.intlShipping = shares[idx] || 0;
     recalcSingleBulkRow(r);
   });
+
+  // Keep _splitOrigin.intlShipping synced with the group sum so re-splitting/merging stays exact
+  const seenSplit = new Map();
+  state.bulkRows.forEach((r) => {
+    if (!r.splitGroupId) return;
+    if (!seenSplit.has(r.splitGroupId)) seenSplit.set(r.splitGroupId, []);
+    seenSplit.get(r.splitGroupId).push(r);
+  });
+  for (const grp of seenSplit.values()) {
+    const grpIntlSum = round2(grp.reduce((s, r) => s + (Number(r.intlShipping) || 0), 0));
+    grp.forEach((r) => {
+      if (r._splitOrigin) r._splitOrigin.intlShipping = grpIntlSum;
+    });
+  }
+
   renderBulkStagingTable();
+}
+
+function refreshBulkSharedSplits() {
+  const autoBox = $("bk-auto-shared");
+  const enabled = autoBox ? autoBox.checked : true;
+  return applyFunbidSharedOrderSplits(state.bulkRows, enabled);
+}
+
+function openBulkSplitPopover(idx, anchorEl) {
+  const r = state.bulkRows[idx];
+  if (!r) return;
+  state.bkSplitPopoverIdx = idx;
+  const isAlreadySplit = Boolean(r.splitGroupId);
+  const groupRows = isAlreadySplit ? state.bulkRows.filter((x) => x.splitGroupId === r.splitGroupId) : [r];
+  const baseTotal = round2(groupRows.reduce((s, x) => s + (Number(x.totalCost) || 0), 0));
+
+  $("bk-split-title").textContent = `Split ${r.orderId || `Row #${idx + 1}`}`;
+  $("bk-split-desc").textContent = isAlreadySplit
+    ? `Currently split into ${groupRows.length} watches (${formatHKD(baseTotal)} total). Pick a new count or merge back:`
+    : `Divide Wt, JP¥, HK$, Fee, Tax, Local, Intl & Disc evenly (${formatHKD(baseTotal)} total):`;
+  $("bk-split-custom").value = isAlreadySplit ? String(groupRows.length) : "2";
+  $("btn-bk-unsplit").classList.toggle("hidden", !isAlreadySplit);
+
+  const pop = $("bk-split-popover");
+  pop.classList.remove("hidden");
+  const rect = anchorEl.getBoundingClientRect();
+  positionFloatingCard(pop, rect.left - 210, rect.bottom + 4, 260, 155);
+  setTimeout(() => $("bk-split-custom").focus(), 30);
+}
+
+function splitBulkRow(idx, count) {
+  const n = Math.floor(Number(count) || 0);
+  if (n < 2 || n > 20) return toast("Enter a watch count between 2 and 20.", "error");
+  const target = state.bulkRows[idx];
+  if (!target) return;
+
+  let insertAt = idx;
+  let removeCount = 1;
+  let origin;
+  let template = { ...target };
+  let existingRows = [target];
+  let splitGroupId = target.splitGroupId || `lot_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  if (target.splitGroupId) {
+    const firstIdx = state.bulkRows.findIndex((r) => r.splitGroupId === target.splitGroupId);
+    existingRows = state.bulkRows.filter((r) => r.splitGroupId === target.splitGroupId);
+    insertAt = firstIdx >= 0 ? firstIdx : idx;
+    removeCount = existingRows.length;
+    template = { ...existingRows[0] };
+    origin = template._splitOrigin ? { ...template._splitOrigin } : {
+      weightKg: round2(existingRows.reduce((s, x) => s + (Number(x.weightKg) || 0), 0)),
+      foreignPrice: round2(existingRows.reduce((s, x) => s + (Number(x.foreignPrice) || 0), 0)),
+      unitPriceHKD: round2(existingRows.reduce((s, x) => s + (Number(x.unitPriceHKD) || 0), 0)),
+      serviceFee: round2(existingRows.reduce((s, x) => s + (Number(x.serviceFee) || 0), 0)),
+      tax: round2(existingRows.reduce((s, x) => s + (Number(x.tax) || 0), 0)),
+      localShipping: round2(existingRows.reduce((s, x) => s + (Number(x.localShipping) || 0), 0)),
+      intlShipping: round2(existingRows.reduce((s, x) => s + (Number(x.intlShipping) || 0), 0)),
+      discount: round2(existingRows.reduce((s, x) => s + Math.abs(Number(x.discount) || 0), 0))
+    };
+  } else {
+    origin = {
+      weightKg: Number(target.weightKg) || 0,
+      foreignPrice: Number(target.foreignPrice) || 0,
+      unitPriceHKD: Number(target.unitPriceHKD) || 0,
+      serviceFee: Number(target.serviceFee) || 0,
+      tax: Number(target.tax) || 0,
+      localShipping: Number(target.localShipping) || 0,
+      intlShipping: Number(target.intlShipping) || 0,
+      discount: Math.abs(Number(target.discount) || 0)
+    };
+  }
+
+  const jpDecimals = Number.isInteger(origin.foreignPrice) ? 0 : 2;
+  const wtParts = splitEqualExact(origin.weightKg, n, 3);
+  const jpParts = splitEqualExact(origin.foreignPrice, n, jpDecimals);
+  const hkdParts = splitEqualExact(origin.unitPriceHKD, n, 2);
+  const feeParts = splitEqualExact(origin.serviceFee, n, 2);
+  const taxParts = splitEqualExact(origin.tax, n, 2);
+  const locParts = splitEqualExact(origin.localShipping, n, 2);
+  const intlParts = splitEqualExact(origin.intlShipping, n, 2);
+  const discParts = splitEqualExact(origin.discount, n, 2);
+
+  const newRows = Array.from({ length: n }, (_, k) => {
+    const prev = existingRows[k];
+    const row = {
+      ...template,
+      model: prev ? prev.model : k === 0 ? template.model || "" : "",
+      labelNotes: prev ? prev.labelNotes : k === 0 ? template.labelNotes || "" : "",
+      weightKg: wtParts[k],
+      foreignPrice: jpParts[k],
+      unitPriceHKD: hkdParts[k],
+      serviceFee: feeParts[k],
+      tax: taxParts[k],
+      localShipping: locParts[k],
+      intlShipping: intlParts[k],
+      discount: Math.abs(discParts[k]),
+      splitGroupId,
+      splitCount: n,
+      splitIndex: k + 1,
+      _splitOrigin: { ...origin },
+      _rawShared: template._rawShared ? { ...template._rawShared } : undefined
+    };
+    recalcSingleBulkRow(row);
+    return row;
+  });
+
+  state.bulkRows.splice(insertAt, removeCount, ...newRows);
+  refreshBulkSharedSplits();
+  $("bk-split-popover").classList.add("hidden");
+  renderBulkStagingTable();
+
+  const origTotal = round2(newRows.reduce((s, r) => s + (Number(r.totalCost) || 0), 0));
+  toast(`Split ${template.orderId || "row"} into ${n} watches (total ${formatHKD(origTotal)})`, "success");
+}
+
+function unsplitBulkRow(idx) {
+  const target = state.bulkRows[idx];
+  if (!target || !target.splitGroupId) return;
+  const gid = target.splitGroupId;
+  const firstIdx = state.bulkRows.findIndex((r) => r.splitGroupId === gid);
+  const groupRows = state.bulkRows.filter((r) => r.splitGroupId === gid);
+  const first = groupRows[0];
+  const origin = first._splitOrigin || {
+    weightKg: round2(groupRows.reduce((s, x) => s + (Number(x.weightKg) || 0), 0)),
+    foreignPrice: round2(groupRows.reduce((s, x) => s + (Number(x.foreignPrice) || 0), 0)),
+    unitPriceHKD: round2(groupRows.reduce((s, x) => s + (Number(x.unitPriceHKD) || 0), 0)),
+    serviceFee: round2(groupRows.reduce((s, x) => s + (Number(x.serviceFee) || 0), 0)),
+    tax: round2(groupRows.reduce((s, x) => s + (Number(x.tax) || 0), 0)),
+    localShipping: round2(groupRows.reduce((s, x) => s + (Number(x.localShipping) || 0), 0)),
+    intlShipping: round2(groupRows.reduce((s, x) => s + (Number(x.intlShipping) || 0), 0)),
+    discount: round2(groupRows.reduce((s, x) => s + Math.abs(Number(x.discount) || 0), 0))
+  };
+
+  const merged = {
+    ...first,
+    weightKg: origin.weightKg,
+    foreignPrice: origin.foreignPrice,
+    unitPriceHKD: origin.unitPriceHKD,
+    serviceFee: origin.serviceFee,
+    tax: origin.tax,
+    localShipping: origin.localShipping,
+    intlShipping: origin.intlShipping,
+    discount: Math.abs(origin.discount)
+  };
+  delete merged.splitGroupId;
+  delete merged.splitCount;
+  delete merged.splitIndex;
+  delete merged._splitOrigin;
+  recalcSingleBulkRow(merged);
+
+  state.bulkRows.splice(firstIdx, groupRows.length, merged);
+  refreshBulkSharedSplits();
+  $("bk-split-popover").classList.add("hidden");
+  renderBulkStagingTable();
+  toast(`Merged ${merged.orderId || "lot"} back into 1 row`, "success");
 }
 
 function recalcSingleBulkRow(r) {
@@ -1355,9 +1612,18 @@ function renderBulkStagingTable() {
   tbody.innerHTML = state.bulkRows
     .map((r, idx) => {
       recalcSingleBulkRow(r);
+      const isLotSplit = Boolean(r.splitGroupId && r.splitCount > 1);
+      const isSharedOrder = Boolean(r.sharedOrderId);
+      const trClasses = [];
+      if (isLotSplit) trClasses.push("bk-row-lot");
+      else if (isSharedOrder) trClasses.push("bk-row-shared");
+
       return `
-        <tr data-bk-idx="${idx}">
-          <td class="mono">${idx + 1}</td>
+        <tr data-bk-idx="${idx}" class="${trClasses.join(" ")}">
+          <td class="mono" style="text-align:center;">
+            <div>${idx + 1}</div>
+            ${isLotSplit ? `<span class="bk-group-pill lot">${r.splitIndex}/${r.splitCount}</span>` : ""}
+          </td>
           <td>${r.photoUrl ? `<img src="${escHtml(r.photoUrl)}" style="width:36px; height:36px; object-fit:contain; border-radius:4px; background:#fff;" />` : "—"}</td>
           <td><input type="text" data-bk-field="model" value="${escHtml(r.model)}" placeholder="e.g. DW-6300-1A" list="datalist-models" /></td>
           <td>
@@ -1365,6 +1631,7 @@ function renderBulkStagingTable() {
               <input type="text" data-bk-field="orderId" value="${escHtml(r.orderId)}" placeholder="q12455..." />
               ${r.proxyUrl ? `<a class="bk-link-badge" href="${escHtml(r.proxyUrl)}" target="_blank" rel="noopener" title="${escHtml(r.proxyUrl)}">🔗</a>` : ""}
             </div>
+            ${isSharedOrder ? `<span class="bk-group-pill shared" title="Funbid combined order ${escHtml(r.sharedOrderId)} (${r.sharedOrderApplied ? "Local & Fee split equally · Disc proportional by Paid HK$" : "Raw unsplit values"})">${escHtml(r.sharedOrderId)} · ${r.sharedOrderIndex}/${r.sharedOrderSize}</span>` : ""}
           </td>
           <td><input type="number" step="0.001" class="num" data-bk-field="weightKg" value="${r.weightKg || ""}" /></td>
           <td><input type="number" step="1" class="num" data-bk-field="foreignPrice" value="${r.foreignPrice || ""}" /></td>
@@ -1377,7 +1644,12 @@ function renderBulkStagingTable() {
           <td><input type="number" step="0.01" class="num" data-bk-field="discount" value="${r.discount || ""}" /></td>
           <td class="col-num mono" style="font-weight:700;">${formatHKD(r.totalCost)}</td>
           <td><input type="text" data-bk-field="labelNotes" value="${escHtml(r.labelNotes)}" placeholder="Notes / defects" /></td>
-          <td><button type="button" class="btn btn-ghost btn-xs" data-bk-del="${idx}">✕</button></td>
+          <td>
+            <div class="bk-row-actions">
+              <button type="button" class="btn btn-ghost btn-xs bk-split-btn ${isLotSplit ? "is-split" : ""}" data-bk-split="${idx}" title="${isLotSplit ? `Split (${r.splitIndex}/${r.splitCount}) — click to adjust or merge` : "Split multi-watch lot into N rows"}">÷</button>
+              <button type="button" class="btn btn-ghost btn-xs" data-bk-del="${idx}" title="Remove row">✕</button>
+            </div>
+          </td>
         </tr>
       `;
     })
@@ -1402,6 +1674,18 @@ async function handleBulkCommit() {
     state.bulkRows.forEach((r, idx) => {
       recalcSingleBulkRow(r);
       const id = `w_${Date.now()}_${idx}`;
+      const isLot = Boolean(r.splitGroupId && r.splitCount > 1);
+      const isShared = Boolean(r.sharedOrderId && r.sharedOrderSize > 1);
+      const orderGroupId = isLot ? r.splitGroupId : isShared ? `ord_${batchId}_${r.sharedOrderId}` : "";
+      const orderGroupType = isLot ? "lot" : isShared ? "order" : "";
+      const orderGroupLabel = isLot
+        ? r.orderId || r.funbidOrderNo || "Multi-watch lot"
+        : isShared
+          ? r.sharedOrderId
+          : "";
+      const orderGroupSize = isLot ? Number(r.splitCount) : isShared ? Number(r.sharedOrderSize) : 0;
+      const orderGroupIndex = isLot ? Number(r.splitIndex) : isShared ? Number(r.sharedOrderIndex) : 0;
+
       const docObj = {
         id,
         sortOrder: maxSort + idx + 1,
@@ -1409,6 +1693,12 @@ async function handleBulkCommit() {
         photoUrl: r.photoUrl || "",
         model: (r.model || "").trim() || r.orderId || `Batch #${batchId} Watch ${idx + 1}`,
         orderId: r.orderId || "",
+        funbidOrderNo: r.funbidOrderNo || "",
+        orderGroupId,
+        orderGroupType,
+        orderGroupLabel,
+        orderGroupSize,
+        orderGroupIndex,
         itemGrade: r.itemGrade || "Pre-Owned",
         conditions: Array.isArray(r.conditions) ? r.conditions : ["Watch Only", "Used Condition"],
         location: "",
@@ -1449,6 +1739,7 @@ async function handleBulkCommit() {
     await batch.commit();
     state.watches.push(...created);
     state.bulkRows = [];
+    $("bk-split-popover").classList.add("hidden");
     closeModal("bulk-modal", true);
     refreshDynamicFilterOptions();
     renderAll();
@@ -2534,6 +2825,23 @@ function wireEvents() {
     $("cost-hover-card").classList.add("hidden");
   });
 
+  // Highlight all sibling rows sharing the same order/lot curly bracket ({) on hover
+  $("wl-tbody").addEventListener("mouseover", (e) => {
+    const tr = e.target.closest("tr[data-og-key]");
+    const key = tr ? tr.dataset.ogKey : "";
+    $("wl-tbody").querySelectorAll("tr.og-group-hover").forEach((el) => {
+      if (el.dataset.ogKey !== key) el.classList.remove("og-group-hover");
+    });
+    if (key) {
+      $("wl-tbody").querySelectorAll("tr[data-og-key]").forEach((el) => {
+        if (el.dataset.ogKey === key) el.classList.add("og-group-hover");
+      });
+    }
+  });
+  $("wl-tbody").addEventListener("mouseleave", () => {
+    $("wl-tbody").querySelectorAll("tr.og-group-hover").forEach((el) => el.classList.remove("og-group-hover"));
+  });
+
   // Lightbox & Escape
   $("lightbox-close").addEventListener("click", () => $("lightbox").classList.add("hidden"));
   $("lightbox").addEventListener("click", (e) => {
@@ -2545,6 +2853,7 @@ function wireEvents() {
       $("chip-popover").classList.add("hidden");
       $("note-popover").classList.add("hidden");
       $("cost-popover").classList.add("hidden");
+      $("bk-split-popover").classList.add("hidden");
     }
   });
 
@@ -2552,6 +2861,16 @@ function wireEvents() {
   $("bk-proxy").addEventListener("change", () => {
     delete $("bk-paste-zone").dataset.hasPasted;
     updateBulkPlatformUI();
+  });
+
+  $("bk-auto-shared").addEventListener("change", () => {
+    const shared = refreshBulkSharedSplits();
+    renderBulkStagingTable();
+    if (shared.groupCount > 0) {
+      $("bk-status-msg").textContent = $("bk-auto-shared").checked
+        ? `Auto-split ${shared.groupCount} shared HK# order${shared.groupCount > 1 ? "s" : ""} (${shared.affectedRows} watches · Local/Fee equal, Disc proportional).`
+        : `Showing raw unsplit values for ${shared.groupCount} shared HK# order${shared.groupCount > 1 ? "s" : ""}.`;
+    }
   });
 
   $("bk-paste-zone").addEventListener("paste", (e) => {
@@ -2575,10 +2894,15 @@ function wireEvents() {
       return toast(platform === "buyee" ? "Buyee table format not configured yet." : "No rows detected in pasted content.", "error");
     }
     state.bulkRows.push(...parsed);
+    const shared = refreshBulkSharedSplits();
     const linkCount = parsed.filter((r) => Boolean(r.proxyUrl)).length;
-    $("bk-status-msg").textContent = `Parsed ${parsed.length} watches (${platform.toUpperCase()} · ${linkCount} links captured)!`;
+    const sharedNote =
+      shared.groupCount > 0 && $("bk-auto-shared").checked
+        ? ` · Auto-split ${shared.groupCount} shared HK# order${shared.groupCount > 1 ? "s" : ""} (${shared.affectedRows} watches)`
+        : "";
+    $("bk-status-msg").textContent = `Parsed ${parsed.length} watches (${platform.toUpperCase()} · ${linkCount} links captured)${sharedNote}!`;
     recalculateBulkIntlSplit();
-    toast(`Extracted ${parsed.length} watches (${linkCount} links)! Fill Model numbers & save.`, "success");
+    toast(`Extracted ${parsed.length} watches (${linkCount} links)${sharedNote}!`, "success");
   });
 
   $("bk-file-input").addEventListener("change", async (e) => {
@@ -2589,9 +2913,14 @@ function wireEvents() {
       const parsed = await runBulkFileExtract(file, geminiKey, (msg) => ($("bk-status-msg").textContent = msg));
       if (!parsed.length) throw new Error("No watch rows extracted.");
       state.bulkRows.push(...parsed);
-      $("bk-status-msg").textContent = `Extracted ${parsed.length} watches!`;
+      const shared = refreshBulkSharedSplits();
+      const sharedNote =
+        shared.groupCount > 0 && $("bk-auto-shared").checked
+          ? ` · Auto-split ${shared.groupCount} shared HK# order${shared.groupCount > 1 ? "s" : ""} (${shared.affectedRows} watches)`
+          : "";
+      $("bk-status-msg").textContent = `Extracted ${parsed.length} watches${sharedNote}!`;
       recalculateBulkIntlSplit();
-      toast(`Extracted ${parsed.length} watches from ${file.name}!`, "success");
+      toast(`Extracted ${parsed.length} watches from ${file.name}${sharedNote}!`, "success");
     } catch (err) {
       $("bk-status-msg").textContent = err.message;
       toast(err.message, "error");
@@ -2611,6 +2940,7 @@ function wireEvents() {
   });
   $("btn-bk-clear").addEventListener("click", () => {
     state.bulkRows = [];
+    $("bk-split-popover").classList.add("hidden");
     renderBulkStagingTable();
   });
   $("btn-bk-recalc-intl").addEventListener("click", recalculateBulkIntlSplit);
@@ -2628,11 +2958,52 @@ function wireEvents() {
     updateBulkTotalsBar();
   });
   $("bk-tbody").addEventListener("click", (e) => {
+    const splitBtn = e.target.closest("[data-bk-split]");
+    if (splitBtn) {
+      return openBulkSplitPopover(Number(splitBtn.dataset.bkSplit), splitBtn);
+    }
     const del = e.target.closest("[data-bk-del]");
     if (!del) return;
-    state.bulkRows.splice(Number(del.dataset.bkDel), 1);
+    const idx = Number(del.dataset.bkDel);
+    const removed = state.bulkRows[idx];
+    state.bulkRows.splice(idx, 1);
+    if (removed?.splitGroupId) {
+      const remSibs = state.bulkRows.filter((r) => r.splitGroupId === removed.splitGroupId);
+      if (remSibs.length === 1) {
+        delete remSibs[0].splitGroupId;
+        delete remSibs[0].splitCount;
+        delete remSibs[0].splitIndex;
+        delete remSibs[0]._splitOrigin;
+      } else {
+        remSibs.forEach((s, k) => {
+          s.splitCount = remSibs.length;
+          s.splitIndex = k + 1;
+        });
+      }
+    }
+    refreshBulkSharedSplits();
+    $("bk-split-popover").classList.add("hidden");
     renderBulkStagingTable();
   });
+
+  // Bulk Row Multi-Watch Split Popover events
+  $("btn-close-bk-split").addEventListener("click", () => $("bk-split-popover").classList.add("hidden"));
+  $("bk-split-popover").addEventListener("click", (e) => {
+    const qBtn = e.target.closest("[data-bk-split-n]");
+    if (!qBtn) return;
+    splitBulkRow(state.bkSplitPopoverIdx, Number(qBtn.dataset.bkSplitN));
+  });
+  $("btn-bk-split-apply").addEventListener("click", () => {
+    splitBulkRow(state.bkSplitPopoverIdx, Number($("bk-split-custom").value));
+  });
+  $("bk-split-custom").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      splitBulkRow(state.bkSplitPopoverIdx, Number($("bk-split-custom").value));
+    }
+  });
+  $("btn-bk-unsplit").addEventListener("click", () => unsplitBulkRow(state.bkSplitPopoverIdx));
+
   $("btn-bk-commit").addEventListener("click", handleBulkCommit);
 
   // Watch form interactions

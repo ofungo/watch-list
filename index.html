@@ -487,6 +487,10 @@
             </label>
             <button id="btn-bk-add-row" class="btn btn-sm" type="button">+ Add Manual Row</button>
             <button id="btn-bk-clear" class="btn btn-ghost btn-sm" type="button">Clear Staging Rows</button>
+            <label class="bk-toggle-inline" title="Auto-divide Local Shipping &amp; Fee equally and Discount proportionally by Paid HK$ when multiple Funbid rows share the same HK# order">
+              <input id="bk-auto-shared" type="checkbox" checked />
+              <span>Auto-split shared Funbid orders (same HK#)</span>
+            </label>
           </div>
           <div id="bk-paste-zone" contenteditable="true" style="min-height:50px; max-height:84px; overflow:auto; background:var(--surface); border:1.5px dashed var(--brand-blue); border-radius:7px; padding:8px 12px; font-size:12.5px; color:var(--ink-secondary); outline:none;">
             👉 Or click here and press <strong>Ctrl+V</strong> after copying your Funbid parcel table directly from the website (preserves thumbnails, item IDs like q1245534401 + item links, weights, HKD + JPY prices, fees, taxes &amp; discounts automatically!).
@@ -514,7 +518,7 @@
                   <th>Disc ($)</th>
                   <th class="col-num">Total HK$</th>
                   <th style="min-width:130px;">Remarks / Label</th>
-                  <th></th>
+                  <th style="width:58px;"></th>
                 </tr>
               </thead>
               <tbody id="bk-tbody">
@@ -1029,6 +1033,26 @@
         <button id="btn-cancel-cost-popover" class="btn btn-xs" type="button">Cancel</button>
         <button id="btn-save-cost-popover" class="btn btn-primary btn-xs" type="button">Save Costs</button>
       </div>
+    </div>
+  </div>
+
+  <!-- ==================== BULK ROW MULTI-WATCH SPLIT POPOVER ==================== -->
+  <div id="bk-split-popover" class="chip-popover bk-split-popover hidden">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+      <strong id="bk-split-title" style="font-size:12px;">Split Multi-Watch Lot</strong>
+      <button id="btn-close-bk-split" class="btn btn-ghost btn-xs" type="button">✕</button>
+    </div>
+    <div id="bk-split-desc" style="font-size:11px; color:var(--ink-secondary); margin-bottom:8px;"></div>
+    <div class="bk-split-quick">
+      <button type="button" class="btn btn-xs" data-bk-split-n="2">÷ 2</button>
+      <button type="button" class="btn btn-xs" data-bk-split-n="3">÷ 3</button>
+      <button type="button" class="btn btn-xs" data-bk-split-n="4">÷ 4</button>
+      <button type="button" class="btn btn-xs" data-bk-split-n="5">÷ 5</button>
+    </div>
+    <div style="display:flex; gap:6px; align-items:center; margin-top:8px;">
+      <input id="bk-split-custom" type="number" min="2" max="20" step="1" placeholder="Custom N" style="width:92px; padding:4px 7px; font-size:12px;" />
+      <button id="btn-bk-split-apply" type="button" class="btn btn-primary btn-xs">Split</button>
+      <button id="btn-bk-unsplit" type="button" class="btn btn-ghost btn-xs hidden" style="margin-left:auto; color:var(--danger);">Merge Back</button>
     </div>
   </div>
 

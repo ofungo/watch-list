@@ -292,6 +292,152 @@ export function detectBulkPlatform(htmlStr, plainText, selectedProxy = "") {
   return /buyee/i.test(String(selectedProxy || "")) ? "buyee" : "funbid";
 }
 
+let bulkSrcSeq = 0;
+function makeSourceRowId() {
+  bulkSrcSeq += 1;
+  return `src_${Date.now()}_${bulkSrcSeq}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function splitEqualExact(total, count, decimals = 2) {
+  const n = Math.floor(Number(count) || 0);
+  if (n <= 0) return [];
+  const factor = Math.pow(10, decimals);
+  const num = Number(total) || 0;
+  const sign = num < 0 ? -1 : 1;
+  const units = Math.round(Math.abs(num) * factor);
+  const base = Math.floor(units / n);
+  const rem = units - base * n;
+  return Array.from({ length: n }, (_, i) => {
+    const val = (sign * (base + (i < rem ? 1 : 0))) / factor;
+    return Number(val.toFixed(decimals));
+  });
+}
+
+export function splitProportionalExact(total, weights, decimals = 2) {
+  const n = Array.isArray(weights) ? weights.length : 0;
+  if (n === 0) return [];
+  const cleanW = weights.map((w) => Math.max(0, Number(w) || 0));
+  const weightSum = cleanW.reduce((s, w) => s + w, 0);
+  if (weightSum <= 0) return splitEqualExact(total, n, decimals);
+
+  const factor = Math.pow(10, decimals);
+  const num = Number(total) || 0;
+  const sign = num < 0 ? -1 : 1;
+  const totalUnits = Math.round(Math.abs(num) * factor);
+
+  const floors = [];
+  const fracs = [];
+  for (let i = 0; i < n; i++) {
+    const quota = (cleanW[i] / weightSum) * totalUnits;
+    const fl = Math.floor(quota);
+    floors.push(fl);
+    fracs.push({ i, frac: quota - fl });
+  }
+
+  const leftover = totalUnits - floors.reduce((s, v) => s + v, 0);
+  fracs.sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (let k = 0; k < leftover; k++) {
+    floors[fracs[k].i] += 1;
+  }
+
+  return floors.map((u) => Number(((sign * u) / factor).toFixed(decimals)));
+}
+
+export function applyFunbidSharedOrderSplits(rows, enabled = true) {
+  if (!Array.isArray(rows) || !rows.length) return { groupCount: 0, affectedRows: 0 };
+
+  // Reset shared-order metadata on all rows first
+  for (const r of rows) {
+    r.sharedOrderId = "";
+    r.sharedOrderSize = 0;
+    r.sharedOrderIndex = 0;
+    r.sharedOrderApplied = false;
+  }
+
+  // Group rows by normalized HK# order number (only rows with raw Funbid snapshot)
+  const byOrder = new Map();
+  for (const r of rows) {
+    const hkNo = String(r.funbidOrderNo || "").trim().toUpperCase();
+    if (!/^HK\d+$/i.test(hkNo) || !r._rawShared) continue;
+    if (!byOrder.has(hkNo)) byOrder.set(hkNo, []);
+    byOrder.get(hkNo).push(r);
+  }
+
+  let groupCount = 0;
+  let affectedRows = 0;
+
+  for (const [hkNo, groupRows] of byOrder.entries()) {
+    // Sub-group by _sourceRowId so manual ÷N splits still count as one Funbid slot
+    const slots = [];
+    const slotMap = new Map();
+    for (const r of groupRows) {
+      const sKey = r._sourceRowId || makeSourceRowId();
+      if (!r._sourceRowId) r._sourceRowId = sKey;
+      if (!slotMap.has(sKey)) {
+        const slot = { rawShared: r._rawShared, subRows: [] };
+        slotMap.set(sKey, slot);
+        slots.push(slot);
+      }
+      slotMap.get(sKey).subRows.push(r);
+    }
+
+    if (slots.length < 2) continue;
+
+    groupCount += 1;
+    affectedRows += groupRows.length;
+
+    const totalLocal = round2(slots.reduce((s, sl) => s + (Number(sl.rawShared.localShipping) || 0), 0));
+    const totalFee = round2(slots.reduce((s, sl) => s + (Number(sl.rawShared.serviceFee) || 0), 0));
+    const totalDisc = round2(slots.reduce((s, sl) => s + Math.abs(Number(sl.rawShared.discount) || 0), 0));
+    const slotWeights = slots.map((sl) => sl.subRows.reduce((s, r) => s + (Number(r.unitPriceHKD) || 0), 0));
+
+    // Option 2B: Local$ & Fee$ equal split; Disc$ proportional by Paid HK$
+    const slotLocals = enabled
+      ? splitEqualExact(totalLocal, slots.length, 2)
+      : slots.map((sl) => Number(sl.rawShared.localShipping) || 0);
+    const slotFees = enabled
+      ? splitEqualExact(totalFee, slots.length, 2)
+      : slots.map((sl) => Number(sl.rawShared.serviceFee) || 0);
+    const slotDiscs = enabled
+      ? splitProportionalExact(totalDisc, slotWeights, 2)
+      : slots.map((sl) => Math.abs(Number(sl.rawShared.discount) || 0));
+
+    let runningIdx = 0;
+    slots.forEach((slot, sIdx) => {
+      const sub = slot.subRows;
+      const locals = sub.length > 1 ? splitEqualExact(slotLocals[sIdx], sub.length, 2) : [slotLocals[sIdx]];
+      const fees = sub.length > 1 ? splitEqualExact(slotFees[sIdx], sub.length, 2) : [slotFees[sIdx]];
+      const discs = sub.length > 1 ? splitEqualExact(slotDiscs[sIdx], sub.length, 2) : [slotDiscs[sIdx]];
+
+      sub.forEach((r, k) => {
+        runningIdx += 1;
+        r.localShipping = locals[k];
+        r.serviceFee = fees[k];
+        r.discount = Math.abs(discs[k]);
+
+        if (r._splitOrigin) {
+          r._splitOrigin.localShipping = slotLocals[sIdx];
+          r._splitOrigin.serviceFee = slotFees[sIdx];
+          r._splitOrigin.discount = Math.abs(slotDiscs[sIdx]);
+        }
+
+        const hkd = Number(r.unitPriceHKD) || 0;
+        const jpy = Number(r.foreignPrice) || 0;
+        r.fxRate = hkd > 0 && jpy > 0 ? round5(hkd / jpy) : 0;
+        r.totalCost = round2(
+          hkd + (Number(r.serviceFee) || 0) + (Number(r.tax) || 0) + (Number(r.localShipping) || 0) + (Number(r.intlShipping) || 0) - Math.abs(Number(r.discount) || 0)
+        );
+        r.sharedOrderId = hkNo;
+        r.sharedOrderSize = groupRows.length;
+        r.sharedOrderIndex = runningIdx;
+        r.sharedOrderApplied = Boolean(enabled);
+      });
+    });
+  }
+
+  return { groupCount, affectedRows };
+}
+
 function parseFunbidBulkTable(htmlStr, plainText) {
   const items = [];
 
@@ -334,6 +480,8 @@ function parseFunbidBulkTable(htmlStr, plainText) {
 
       items.push({
         platform: "funbid",
+        _sourceRowId: makeSourceRowId(),
+        _rawShared: { localShipping: localShip, serviceFee, discount },
         parcelNo: cellTexts[0] || "",
         photoUrl: imgEl?.getAttribute("src") || "",
         orderId,
@@ -376,6 +524,8 @@ function parseFunbidBulkTable(htmlStr, plainText) {
         const fxRate = dual.hkd > 0 && dual.jpy > 0 ? round5(dual.hkd / dual.jpy) : 0;
         items.push({
           platform: "funbid",
+          _sourceRowId: makeSourceRowId(),
+          _rawShared: { localShipping: 0, serviceFee: 0, discount: 0 },
           parcelNo: "",
           photoUrl: "",
           orderId: itemId || funbidOrderNo,
@@ -529,6 +679,8 @@ Return ONLY a valid JSON array of objects:
 
       return {
         platform: "funbid",
+        _sourceRowId: makeSourceRowId(),
+        _rawShared: { localShipping, serviceFee, discount },
         parcelNo: String(r.parcelNo || ""),
         photoUrl: "",
         orderId,
