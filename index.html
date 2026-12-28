@@ -968,6 +968,70 @@
     </div>
   </div>
 
+  <!-- ==================== INLINE COST BREAKDOWN POPOVER ==================== -->
+  <div id="cost-popover" class="chip-popover cost-popover hidden">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+      <strong id="cost-popover-title" style="font-size:12.5px;">Quick Edit Cost Breakdown</strong>
+      <button id="btn-close-cost-popover" class="btn btn-ghost btn-xs" type="button">✕</button>
+    </div>
+    <div id="cp-base-summary" class="cost-popover-base mono"></div>
+    <div class="cost-popover-grid">
+      <div class="field">
+        <label for="cp-service-fee">+ Service Fee</label>
+        <div class="input-with-curr">
+          <input id="cp-service-fee" type="number" step="any" placeholder="0" />
+          <select id="cp-service-fee-curr">
+            <option value="HKD">$</option>
+            <option value="JPY">¥</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="cp-tax">+ Tax</label>
+        <div class="input-with-curr">
+          <input id="cp-tax" type="number" step="any" placeholder="0" />
+          <select id="cp-tax-curr">
+            <option value="HKD">$</option>
+            <option value="JPY">¥</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="cp-local-ship">+ Local Ship</label>
+        <div class="input-with-curr">
+          <input id="cp-local-ship" type="number" step="any" placeholder="0" />
+          <select id="cp-local-ship-curr">
+            <option value="HKD">$</option>
+            <option value="JPY">¥</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label for="cp-intl-ship">+ Intl Ship (HK$)</label>
+        <input id="cp-intl-ship" type="number" step="any" placeholder="0" />
+      </div>
+      <div class="field span-2">
+        <label for="cp-discount">- Discount (subtracted)</label>
+        <div class="input-with-curr">
+          <input id="cp-discount" type="number" step="any" placeholder="0" />
+          <select id="cp-discount-curr">
+            <option value="HKD">$</option>
+            <option value="JPY">¥</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="cost-popover-footer">
+      <div class="mono" style="font-size:12px;">
+        Total: <strong id="cp-total-preview" style="color:var(--accent-ink);">$0.00</strong>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <button id="btn-cancel-cost-popover" class="btn btn-xs" type="button">Cancel</button>
+        <button id="btn-save-cost-popover" class="btn btn-primary btn-xs" type="button">Save Costs</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ==================== FLOATING HOVER NOTE & COST CARDS ==================== -->
   <div id="note-hover-card" class="floating-hover-card hidden" aria-hidden="true"></div>
   <div id="cost-hover-card" class="floating-hover-card cost-card hidden" aria-hidden="true"></div>

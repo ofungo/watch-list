@@ -85,6 +85,7 @@ const state = {
   popoverWatchId: null,
   popoverConditions: new Set(),
   notePopoverWatchId: null,
+  costPopoverWatchId: null,
   bulkRows: []
 };
 
@@ -540,13 +541,45 @@ function renderTableHeader() {
         <th style="min-width:240px;">Grade &amp; Condition</th>
         <th style="min-width:140px;">Date &amp; Proxy</th>
         <th class="col-num" style="min-width:130px;">JP / Paid HK$</th>
-        <th class="col-num col-total-cost" style="min-width:112px;">Total Cost</th>
+        <th class="col-num col-total-cost" style="min-width:178px;">Total Cost</th>
         <th style="min-width:110px;">Status</th>
         <th class="col-num" style="min-width:115px;">Sales / Profit</th>
         <th style="text-align:right; width:92px;">Actions</th>
       </tr>
     `;
   }
+}
+
+function buildCompactCostStackHTML(w) {
+  const id = escHtml(w.id);
+  const pills = [];
+  if (Number(w.serviceFee) > 0) {
+    pills.push(
+      `<span class="inline-cell cost-pill" data-inline-edit="serviceFee" data-type="num" data-id="${id}" title="Click to edit Service Fee">+Fee ${escHtml(fmtShortMoney(w.serviceFee, w.serviceFeeCurrency || "HKD"))}</span>`
+    );
+  }
+  if (Number(w.tax) > 0) {
+    pills.push(
+      `<span class="inline-cell cost-pill" data-inline-edit="tax" data-type="num" data-id="${id}" title="Click to edit Tax">+Tax ${escHtml(fmtShortMoney(w.tax, w.taxCurrency || "HKD"))}</span>`
+    );
+  }
+  if (Number(w.localShipping) > 0) {
+    pills.push(
+      `<span class="inline-cell cost-pill" data-inline-edit="localShipping" data-type="num" data-id="${id}" title="Click to edit Local Shipping">+Loc ${escHtml(fmtShortMoney(w.localShipping, w.localShippingCurrency || "HKD"))}</span>`
+    );
+  }
+  if (Number(w.intlShipping) > 0) {
+    pills.push(
+      `<span class="inline-cell cost-pill" data-inline-edit="intlShipping" data-type="num" data-id="${id}" title="Click to edit Intl Shipping">+Intl ${escHtml(fmtShortMoney(w.intlShipping))}</span>`
+    );
+  }
+  const discVal = Math.abs(Number(w.discount) || 0);
+  if (discVal > 0) {
+    pills.push(
+      `<span class="inline-cell cost-pill cost-pill-disc" data-inline-edit="discount" data-type="num" data-id="${id}" title="Click to edit Discount">-Disc ${escHtml(fmtShortMoney(discVal, w.discountCurrency || "HKD"))}</span>`
+    );
+  }
+  return pills.join("");
 }
 
 function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: false, leaderCost: 0 }) {
@@ -639,7 +672,8 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
         <td ${rsAttr} class="col-num col-total-cost ${mergedTdClass}">${formatHKD(w.totalCost)}</td>
       `;
     } else {
-      // Compact 3-column financial view (JP / Paid HK$ with hover cost breakdown + Gold Total Cost!)
+      // Compact 3-column financial view (JP / Paid HK$ + Gold Total Cost with stacked editable micro-chips & quick + popover!)
+      const costStackHTML = buildCompactCostStackHTML(w);
       financialCellsHTML = `
         ${dateProxyCell}
         <td ${rsAttr} class="col-num ${mergedTdClass}" data-cost-hover="${escHtml(w.id)}" style="cursor:help;">
@@ -654,8 +688,12 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
           </div>
         </td>
         <td ${rsAttr} class="col-num col-total-cost ${mergedTdClass}" data-cost-hover="${escHtml(w.id)}">
-          ${formatHKD(w.totalCost)}
+          <div class="cost-total-head">
+            <span class="cost-total-val">${formatHKD(w.totalCost)}</span>
+            <button type="button" class="cost-add-btn" data-open-cost="${escHtml(w.id)}" title="Quick edit Fee / Tax / Local / Intl / Discount">+</button>
+          </div>
           ${w.packageRole === "leader" && w.packageSize > 1 ? `<div style="font-size:10px; font-weight:600; opacity:0.85;">Lump Sum (${w.packageSize})</div>` : ""}
+          ${costStackHTML ? `<div class="cost-stack">${costStackHTML}</div>` : ""}
         </td>
       `;
     }
@@ -1069,9 +1107,15 @@ function startInlineEdit(cellEl) {
     if (finished) return;
     finished = true;
     const rawVal = editor.value.trim();
-    const newVal = isNum ? (rawVal === "" ? 0 : parseFloat(rawVal) || 0) : rawVal;
+    let newVal = isNum ? (rawVal === "" ? 0 : parseFloat(rawVal) || 0) : rawVal;
+    if (field === "discount") newVal = Math.abs(newVal);
 
-    if (newVal === (isNum ? Number(currentVal) || 0 : String(currentVal))) {
+    const prevVal = isNum
+      ? field === "discount"
+        ? Math.abs(Number(currentVal) || 0)
+        : Number(currentVal) || 0
+      : String(currentVal);
+    if (newVal === prevVal) {
       cellEl.innerHTML = originalHTML;
       return;
     }
@@ -1125,6 +1169,7 @@ function openChipPopover(watchId, anchorEl) {
   const w = state.watches.find((x) => x.id === watchId);
   if (!w) return;
   $("note-popover").classList.add("hidden");
+  $("cost-popover").classList.add("hidden");
   state.popoverWatchId = watchId;
   state.popoverConditions = new Set(w.conditions || []);
   document.querySelectorAll("#chip-popover-list [data-cond-tag]").forEach((btn) => {
@@ -1140,6 +1185,7 @@ function openNotePopover(watchId, anchorEl) {
   const w = state.watches.find((x) => x.id === watchId);
   if (!w) return;
   $("chip-popover").classList.add("hidden");
+  $("cost-popover").classList.add("hidden");
   $("note-hover-card").classList.add("hidden");
   state.notePopoverWatchId = watchId;
   $("note-popover-title").textContent = `Notes — ${w.model}`;
@@ -1150,6 +1196,76 @@ function openNotePopover(watchId, anchorEl) {
   const rect = anchorEl.getBoundingClientRect();
   positionFloatingCard(pop, rect.left - 16, rect.bottom - 6, 370, 260);
   setTimeout(() => $("np-notes").focus(), 40);
+}
+
+function getCostPopoverValues() {
+  return {
+    serviceFee: parseFloat($("cp-service-fee").value) || 0,
+    serviceFeeCurrency: $("cp-service-fee-curr").value || "HKD",
+    tax: parseFloat($("cp-tax").value) || 0,
+    taxCurrency: $("cp-tax-curr").value || "HKD",
+    localShipping: parseFloat($("cp-local-ship").value) || 0,
+    localShippingCurrency: $("cp-local-ship-curr").value || "HKD",
+    intlShipping: parseFloat($("cp-intl-ship").value) || 0,
+    discount: Math.abs(parseFloat($("cp-discount").value) || 0),
+    discountCurrency: $("cp-discount-curr").value || "HKD"
+  };
+}
+
+function updateCostPopoverPreview() {
+  const w = state.watches.find((x) => x.id === state.costPopoverWatchId);
+  if (!w) return;
+  const vals = getCostPopoverValues();
+  const calc = computeWatchCosts({ ...w, ...vals, useManualTotal: false });
+  $("cp-total-preview").textContent = formatHKD(calc.totalCost);
+}
+
+function openCostPopover(watchId, anchorEl) {
+  const w = state.watches.find((x) => x.id === watchId);
+  if (!w) return;
+  $("chip-popover").classList.add("hidden");
+  $("note-popover").classList.add("hidden");
+  $("cost-hover-card").classList.add("hidden");
+  state.costPopoverWatchId = watchId;
+
+  $("cost-popover-title").textContent = `Costs — ${w.model}`;
+  $("cp-base-summary").textContent =
+    `Paid HK$: ${formatHKD(w.unitPriceHKD)}` +
+    (w.fxRate ? ` · Ex.Rate: ${Number(w.fxRate).toFixed(5)}` : "");
+
+  $("cp-service-fee").value = Number(w.serviceFee) ? String(w.serviceFee) : "";
+  $("cp-service-fee-curr").value = w.serviceFeeCurrency || "HKD";
+  $("cp-tax").value = Number(w.tax) ? String(w.tax) : "";
+  $("cp-tax-curr").value = w.taxCurrency || "HKD";
+  $("cp-local-ship").value = Number(w.localShipping) ? String(w.localShipping) : "";
+  $("cp-local-ship-curr").value = w.localShippingCurrency || "HKD";
+  $("cp-intl-ship").value = Number(w.intlShipping) ? String(w.intlShipping) : "";
+  const discVal = Math.abs(Number(w.discount) || 0);
+  $("cp-discount").value = discVal ? String(discVal) : "";
+  $("cp-discount-curr").value = w.discountCurrency || "HKD";
+
+  updateCostPopoverPreview();
+
+  const pop = $("cost-popover");
+  pop.classList.remove("hidden");
+  const rect = anchorEl.getBoundingClientRect();
+  positionFloatingCard(pop, rect.left - 240, rect.bottom + 4, 345, 310);
+
+  const firstZero = [
+    ["cp-service-fee", Number(w.serviceFee) || 0],
+    ["cp-tax", Number(w.tax) || 0],
+    ["cp-local-ship", Number(w.localShipping) || 0],
+    ["cp-intl-ship", Number(w.intlShipping) || 0],
+    ["cp-discount", discVal]
+  ].find(([, val]) => val === 0);
+  const focusId = firstZero ? firstZero[0] : "cp-service-fee";
+  setTimeout(() => {
+    const el = $(focusId);
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }, 40);
 }
 
 // ==================== BULK BATCH IMPORT ====================
@@ -2218,6 +2334,9 @@ function wireEvents() {
     const openChips = e.target.closest("[data-open-chips]");
     if (openChips) return openChipPopover(openChips.dataset.openChips, openChips);
 
+    const openCost = e.target.closest("[data-open-cost]");
+    if (openCost) return openCostPopover(openCost.dataset.openCost, openCost);
+
     const inlineCell = e.target.closest("[data-inline-edit]");
     if (inlineCell) return startInlineEdit(inlineCell);
 
@@ -2340,6 +2459,43 @@ function wireEvents() {
     }
   });
 
+  // Inline Cost Breakdown Popover
+  const saveCostPopover = async () => {
+    const id = state.costPopoverWatchId;
+    const w = state.watches.find((x) => x.id === id);
+    if (!w) return;
+    const vals = getCostPopoverValues();
+    const calc = computeWatchCosts({ ...w, ...vals, useManualTotal: false });
+    const patch = {
+      ...vals,
+      fxRate: calc.fxRate,
+      unitPriceHKD: calc.unitPriceHKD,
+      totalCost: calc.totalCost,
+      useManualTotal: false,
+      netProfit: calc.netProfit
+    };
+    try {
+      await updateDoc(doc(db, "watches", id), patch);
+      Object.assign(w, patch);
+      $("cost-popover").classList.add("hidden");
+      renderWatchesView();
+      toast(`Saved cost breakdown for ${w.model}`, "success");
+    } catch (err) {
+      toast(`Failed to save costs: ${err.message}`, "error");
+    }
+  };
+  $("btn-close-cost-popover").addEventListener("click", () => $("cost-popover").classList.add("hidden"));
+  $("btn-cancel-cost-popover").addEventListener("click", () => $("cost-popover").classList.add("hidden"));
+  $("cost-popover").addEventListener("input", updateCostPopoverPreview);
+  $("cost-popover").addEventListener("change", updateCostPopoverPreview);
+  $("cost-popover").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      saveCostPopover();
+    }
+  });
+  $("btn-save-cost-popover").addEventListener("click", saveCostPopover);
+
   // Custom Colorway Picker in Watch Modal
   $("wf-color-picker").addEventListener("click", (e) => {
     const btn = e.target.closest("[data-color-hex]");
@@ -2372,7 +2528,7 @@ function wireEvents() {
     $("note-hover-card").classList.add("hidden");
 
     const costTarget = e.target.closest("[data-cost-hover]");
-    if (costTarget && !costTarget.querySelector("input")) {
+    if (costTarget && !costTarget.querySelector("input") && $("cost-popover").classList.contains("hidden")) {
       return showCostHoverCard(costTarget.dataset.costHover, e.clientX, e.clientY);
     }
     $("cost-hover-card").classList.add("hidden");
@@ -2388,6 +2544,7 @@ function wireEvents() {
       $("lightbox").classList.add("hidden");
       $("chip-popover").classList.add("hidden");
       $("note-popover").classList.add("hidden");
+      $("cost-popover").classList.add("hidden");
     }
   });
 
