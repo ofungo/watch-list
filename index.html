@@ -473,8 +473,11 @@
 
         <!-- Input Methods: Paste Table OR Upload Screenshot/PDF -->
         <div class="ocr-box">
-          <div class="section-box-title" style="margin-bottom:8px;">
-            <span>Step 1: Feed Your Monthly Funbid / Buyee Shipment Table</span>
+          <div class="section-box-title" style="margin-bottom:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <span style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span>Step 1: Feed Your Monthly Funbid / Buyee Shipment Table</span>
+              <span id="bk-format-badge" class="chip chip-blue" style="text-transform:none;">Parser: Funbid</span>
+            </span>
             <span id="bk-status-msg" style="font-weight:700; text-transform:none;"></span>
           </div>
           <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
@@ -485,14 +488,14 @@
             <button id="btn-bk-add-row" class="btn btn-sm" type="button">+ Add Manual Row</button>
             <button id="btn-bk-clear" class="btn btn-ghost btn-sm" type="button">Clear Staging Rows</button>
           </div>
-          <div id="bk-paste-zone" contenteditable="true" style="min-height:54px; max-height:95px; overflow:auto; background:var(--surface); border:1.5px dashed var(--brand-blue); border-radius:7px; padding:8px 12px; font-size:12.5px; color:var(--ink-secondary); outline:none;">
-            👉 Or click here and press <strong>Ctrl+V</strong> after copying your Funbid parcel table directly from the website (preserves thumbnails, HK406xxx / t1219xxx IDs, weights, HKD + JPY prices, fees, taxes &amp; discounts automatically!).
+          <div id="bk-paste-zone" contenteditable="true" style="min-height:50px; max-height:84px; overflow:auto; background:var(--surface); border:1.5px dashed var(--brand-blue); border-radius:7px; padding:8px 12px; font-size:12.5px; color:var(--ink-secondary); outline:none;">
+            👉 Or click here and press <strong>Ctrl+V</strong> after copying your Funbid parcel table directly from the website (preserves thumbnails, item IDs like q1245534401 + item links, weights, HKD + JPY prices, fees, taxes &amp; discounts automatically!).
           </div>
         </div>
 
         <!-- Editable Staging Preview Table -->
-        <div class="table-shell">
-          <div class="table-scroll">
+        <div class="table-shell bulk-table-shell">
+          <div class="bulk-table-scroll">
             <table class="data-table bulk-table">
               <thead>
                 <tr>

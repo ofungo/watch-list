@@ -36,7 +36,7 @@ import {
 } from "./constants.js";
 
 import { uploadWatchPhoto, isCloudinaryConfigured, getPhotoUrl } from "./cloudinary.js";
-import { parseOrderText, runBrowserOCR, runGeminiVisionOCR, parseBulkPastedTable, runBulkFileExtract } from "./ocr.js";
+import { parseOrderText, runBrowserOCR, runGeminiVisionOCR, parseBulkPastedTableWithMeta, runBulkFileExtract } from "./ocr.js";
 import {
   importWatchListZip,
   importCellNotesFromXlsx,
@@ -1153,12 +1153,49 @@ function openNotePopover(watchId, anchorEl) {
 }
 
 // ==================== BULK BATCH IMPORT ====================
+const BULK_PASTE_HINTS = {
+  funbid:
+    '👉 Or click here and press <strong>Ctrl+V</strong> after copying your Funbid parcel table directly from the website (preserves thumbnails, item IDs like q1245534401 + item links, weights, HKD + JPY prices, fees, taxes &amp; discounts automatically!).',
+  buyee:
+    '👉 Buyee parser is separated from Funbid and ready for your Buyee table format. Paste a Buyee table (or upload a screenshot/PDF via AI) — share a Buyee sample anytime for full column mapping.'
+};
+
+function updateBulkPlatformUI(forcedPlatform = "") {
+  const platform = forcedPlatform || (/buyee/i.test($("bk-proxy").value) ? "buyee" : "funbid");
+  const badge = $("bk-format-badge");
+  if (badge) {
+    if (platform === "buyee") {
+      badge.textContent = "Parser: Buyee (beta)";
+      badge.className = "chip chip-amber";
+    } else {
+      badge.textContent = "Parser: Funbid";
+      badge.className = "chip chip-blue";
+    }
+  }
+  const zone = $("bk-paste-zone");
+  if (zone && !zone.dataset.hasPasted) {
+    zone.innerHTML = BULK_PASTE_HINTS[platform] || BULK_PASTE_HINTS.funbid;
+  }
+}
+
+function updateBulkTotalsBar() {
+  if (!state.bulkRows.length) {
+    $("bk-totals").textContent = "0 watches staged";
+    return;
+  }
+  const sumHKD = state.bulkRows.reduce((s, r) => s + (Number(r.totalCost) || 0), 0);
+  const linkCount = state.bulkRows.filter((r) => Boolean(r.proxyUrl)).length;
+  $("bk-totals").textContent = `${state.bulkRows.length} watches staged (${linkCount} links) · Total Batch Cost: ${formatHKD(sumHKD)}`;
+}
+
 function openBulkModal() {
   const maxBatch = Math.max(0, ...state.watches.map((w) => parseBatchSortKey(w.batchId)));
   $("bk-batch").value = maxBatch > 0 ? String(Math.floor(maxBatch) + 1) : "1";
   $("bk-date").value = todayISO();
   $("bk-intl-total").value = "";
   $("bk-status-msg").textContent = "";
+  delete $("bk-paste-zone").dataset.hasPasted;
+  updateBulkPlatformUI();
   renderBulkStagingTable();
   openModal("bulk-modal");
 }
@@ -1195,21 +1232,24 @@ function renderBulkStagingTable() {
   const tbody = $("bk-tbody");
   if (!state.bulkRows.length) {
     tbody.innerHTML = `<tr><td colspan="16" style="text-align:center; padding:24px; color:var(--ink-muted);">Paste a Funbid table (Ctrl+V above) or upload a screenshot/PDF to load 10–20 watches at once.</td></tr>`;
-    $("bk-totals").textContent = "0 watches staged";
+    updateBulkTotalsBar();
     return;
   }
 
-  let sumHKD = 0;
   tbody.innerHTML = state.bulkRows
     .map((r, idx) => {
       recalcSingleBulkRow(r);
-      sumHKD += r.totalCost;
       return `
         <tr data-bk-idx="${idx}">
           <td class="mono">${idx + 1}</td>
           <td>${r.photoUrl ? `<img src="${escHtml(r.photoUrl)}" style="width:36px; height:36px; object-fit:contain; border-radius:4px; background:#fff;" />` : "—"}</td>
           <td><input type="text" data-bk-field="model" value="${escHtml(r.model)}" placeholder="e.g. DW-6300-1A" list="datalist-models" /></td>
-          <td><input type="text" data-bk-field="orderId" value="${escHtml(r.orderId)}" placeholder="t1219..." /></td>
+          <td>
+            <div class="bk-id-cell">
+              <input type="text" data-bk-field="orderId" value="${escHtml(r.orderId)}" placeholder="q12455..." />
+              ${r.proxyUrl ? `<a class="bk-link-badge" href="${escHtml(r.proxyUrl)}" target="_blank" rel="noopener" title="${escHtml(r.proxyUrl)}">🔗</a>` : ""}
+            </div>
+          </td>
           <td><input type="number" step="0.001" class="num" data-bk-field="weightKg" value="${r.weightKg || ""}" /></td>
           <td><input type="number" step="1" class="num" data-bk-field="foreignPrice" value="${r.foreignPrice || ""}" /></td>
           <td><input type="number" step="0.01" class="num" data-bk-field="unitPriceHKD" value="${r.unitPriceHKD || ""}" /></td>
@@ -1227,7 +1267,7 @@ function renderBulkStagingTable() {
     })
     .join("");
 
-  $("bk-totals").textContent = `${state.bulkRows.length} watches staged · Total Batch Cost: ${formatHKD(sumHKD)}`;
+  updateBulkTotalsBar();
 }
 
 async function handleBulkCommit() {
@@ -2352,19 +2392,36 @@ function wireEvents() {
   });
 
   // Bulk Batch Import Modal events
+  $("bk-proxy").addEventListener("change", () => {
+    delete $("bk-paste-zone").dataset.hasPasted;
+    updateBulkPlatformUI();
+  });
+
   $("bk-paste-zone").addEventListener("paste", (e) => {
     e.preventDefault();
     const htmlStr = e.clipboardData?.getData("text/html") || "";
     const plainText = e.clipboardData?.getData("text/plain") || "";
-    const parsed = parseBulkPastedTable(htmlStr, plainText);
+    const { platform, items: parsed } = parseBulkPastedTableWithMeta(htmlStr, plainText, $("bk-proxy").value);
+    updateBulkPlatformUI(platform);
+    const zone = $("bk-paste-zone");
+    zone.dataset.hasPasted = "1";
+    zone.scrollTop = 0;
+    zone.innerHTML = BULK_PASTE_HINTS[platform] || BULK_PASTE_HINTS.funbid;
+    delete zone.dataset.hasPasted;
+
     if (!parsed.length) {
-      $("bk-status-msg").textContent = "Could not detect rows — try selecting the whole Funbid table including prices.";
-      return toast("No rows detected in pasted content.", "error");
+      const msg =
+        platform === "buyee"
+          ? "Buyee table detected — custom Buyee column format isn't configured yet. Share a Buyee sample and we'll add it, or upload a screenshot/PDF via AI."
+          : "Could not detect rows — try selecting the whole Funbid table including prices.";
+      $("bk-status-msg").textContent = msg;
+      return toast(platform === "buyee" ? "Buyee table format not configured yet." : "No rows detected in pasted content.", "error");
     }
     state.bulkRows.push(...parsed);
-    $("bk-status-msg").textContent = `Parsed ${parsed.length} watches from pasted table!`;
+    const linkCount = parsed.filter((r) => Boolean(r.proxyUrl)).length;
+    $("bk-status-msg").textContent = `Parsed ${parsed.length} watches (${platform.toUpperCase()} · ${linkCount} links captured)!`;
     recalculateBulkIntlSplit();
-    toast(`Extracted ${parsed.length} watches! Fill Model numbers & save.`, "success");
+    toast(`Extracted ${parsed.length} watches (${linkCount} links)! Fill Model numbers & save.`, "success");
   });
 
   $("bk-file-input").addEventListener("change", async (e) => {
@@ -2411,8 +2468,7 @@ function wireEvents() {
     const tds = tr.children;
     tds[7].textContent = state.bulkRows[idx].fxRate ? state.bulkRows[idx].fxRate.toFixed(5) : "—";
     tds[13].textContent = formatHKD(state.bulkRows[idx].totalCost);
-    const sum = state.bulkRows.reduce((s, r) => s + (Number(r.totalCost) || 0), 0);
-    $("bk-totals").textContent = `${state.bulkRows.length} watches staged · Total Batch Cost: ${formatHKD(sum)}`;
+    updateBulkTotalsBar();
   });
   $("bk-tbody").addEventListener("click", (e) => {
     const del = e.target.closest("[data-bk-del]");

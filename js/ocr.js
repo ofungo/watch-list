@@ -1,6 +1,8 @@
 // Single-Watch OCR + Bulk Batch Importer (Funbid/Buyee Screenshot, PDF, or Copy-Paste Table)
 import { round2, round5 } from "./constants.js";
 
+export const GEMINI_MODELS = ["gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"];
+
 let tesseractPromise = null;
 
 function loadTesseract() {
@@ -162,7 +164,7 @@ Return ONLY valid JSON:
   "notes": "any extra edition or defect details"
 }`;
 
-  const parsed = await callGeminiJSON(apiKey, prompt, imageFile.type || "image/jpeg", base64);
+  const parsed = await callGeminiJSON(apiKey, prompt, imageFile.type || "image/jpeg", base64, notify);
   const out = { ...parseOrderText(""), ...parsed };
   const hkd = parseFloat(out.unitPriceHKD) || 0;
   const foreign = parseFloat(out.foreignPrice) || 0;
@@ -172,8 +174,125 @@ Return ONLY valid JSON:
 
 // ==================== BULK BATCH IMPORTER (10-20 WATCHES AT ONCE) ====================
 
-// 1. Parse pasted Funbid / Buyee HTML Table or Tab-separated text (Ctrl+C -> Ctrl+V from browser!)
-export function parseBulkPastedTable(htmlStr, plainText) {
+function extractCellLines(td) {
+  if (!td) return [];
+  const doc = td.ownerDocument;
+  const clone = td.cloneNode(true);
+  const makeNl = () => (doc && typeof doc.createTextNode === "function" ? doc.createTextNode("\n") : "\n");
+
+  if (typeof clone.querySelectorAll === "function") {
+    for (const br of [...clone.querySelectorAll("br")]) {
+      if (typeof br.replaceWith === "function") {
+        br.replaceWith(makeNl());
+      } else if (br.parentNode && typeof br.parentNode.insertBefore === "function") {
+        br.parentNode.insertBefore(makeNl(), br);
+        br.parentNode.removeChild(br);
+      }
+    }
+    for (const blk of [...clone.querySelectorAll("div, p, li")]) {
+      if (blk.parentNode && typeof blk.parentNode.insertBefore === "function") {
+        blk.parentNode.insertBefore(makeNl(), blk);
+        blk.parentNode.insertBefore(makeNl(), blk.nextSibling || null);
+      }
+    }
+  }
+
+  return String(clone.textContent || "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+}
+
+function cleanFunbidItemId(val) {
+  const s = String(val || "").trim();
+  const glued = s.match(/^HK\d+([a-z]?\d{8,12}|m\d{8,13})$/i);
+  if (glued) return glued[1];
+  return s;
+}
+
+function resolveFunbidUrl(href) {
+  const raw = String(href || "").trim();
+  if (!raw || /^(?:javascript:|#)/i.test(raw)) return "";
+  if (/^https?:\/\//i.test(raw)) return raw;
+  if (raw.startsWith("//")) return `https:${raw}`;
+  if (raw.startsWith("/")) return `https://www.letao.com.hk${raw}`;
+  return raw;
+}
+
+function extractFunbidIdAndLink(td, tr) {
+  const lines = extractCellLines(td);
+  const isHkOrder = (s) => /^HK\d+$/i.test(String(s || "").trim());
+  const isItemHref = (href) => /item\.php|aID=|auctions\.yahoo|mercari|rakuten/i.test(href);
+
+  const cellLinks = td && typeof td.querySelectorAll === "function"
+    ? [...td.querySelectorAll("a[href]")].filter((a) => resolveFunbidUrl(a.getAttribute("href")))
+    : [];
+
+  let funbidOrderNo = lines.find((line) => isHkOrder(line)) || "";
+  if (!funbidOrderNo && lines[0]) {
+    const leadHk = lines[0].match(/^(HK\d+)/i);
+    if (leadHk) funbidOrderNo = leadHk[1];
+  }
+
+  let itemLink =
+    cellLinks.find((a) => {
+      const txt = String(a.textContent || "").trim();
+      return txt && !isHkOrder(txt);
+    }) ||
+    cellLinks.find((a) => isItemHref(resolveFunbidUrl(a.getAttribute("href")))) ||
+    null;
+
+  if (!itemLink && tr && typeof tr.querySelectorAll === "function") {
+    itemLink =
+      [...tr.querySelectorAll("a[href]")].find((a) => isItemHref(resolveFunbidUrl(a.getAttribute("href")))) ||
+      null;
+  }
+
+  const itemHref = resolveFunbidUrl(itemLink?.getAttribute("href") || "");
+  let itemId = "";
+
+  if (lines.length >= 2) {
+    const secondCandidate = !isHkOrder(lines[1]) ? lines[1] : lines.find((line) => !isHkOrder(line)) || "";
+    itemId = cleanFunbidItemId(secondCandidate);
+  } else if (itemLink) {
+    const linkText = String(itemLink.textContent || "").trim();
+    if (linkText && !isHkOrder(linkText)) itemId = cleanFunbidItemId(linkText);
+  }
+
+  if (!itemId && lines.length === 1) {
+    const cleaned = cleanFunbidItemId(lines[0]);
+    if (cleaned !== lines[0]) itemId = cleaned;
+    else if (!isHkOrder(lines[0])) itemId = lines[0];
+  }
+
+  if (!itemId && itemHref) {
+    const aidMatch = itemHref.match(/[?&]aID=([a-z]?\d{8,12})/i);
+    if (aidMatch) itemId = aidMatch[1];
+  }
+
+  const proxyUrl =
+    itemHref ||
+    (itemId && /^[a-z]?\d{8,12}$/i.test(itemId) ? `https://page.auctions.yahoo.co.jp/jp/auction/${itemId}` : "");
+
+  return {
+    orderId: itemId || funbidOrderNo,
+    funbidOrderNo,
+    proxyUrl
+  };
+}
+
+export function detectBulkPlatform(htmlStr, plainText, selectedProxy = "") {
+  const combined = `${htmlStr || ""}\n${plainText || ""}`;
+  if (/包裹編號|Fun\s*Dollar|letao\.com|funbid|港幣|\bHK\d{5,8}\b/i.test(combined)) {
+    return "funbid";
+  }
+  if (/buyee\.jp|\bbuyee\b|Inspection\s*Plan|Standard\s*Plan|Lite\s*Plan/i.test(combined)) {
+    return "buyee";
+  }
+  return /buyee/i.test(String(selectedProxy || "")) ? "buyee" : "funbid";
+}
+
+function parseFunbidBulkTable(htmlStr, plainText) {
   const items = [];
 
   // Prefer HTML table parsing when available (preserves images, links & exact columns!)
@@ -190,15 +309,11 @@ export function parseBulkPastedTable(htmlStr, plainText) {
       // Skip header or total summary row ("共 10 件")
       if (cellTexts.some((t) => /包裹編號|第一次付款|得標價|共\s*\d+\s*件/.test(t))) continue;
 
-      // Detect Funbid Consolidated Parcel Table layout (12-13 cols matching user's screenshot!)
+      // Funbid Consolidated Parcel Table layout (12-13 cols):
       // Col0: 包裹編號 | Col1: 圖像 | Col2: 訂單/商品ID | Col3: 重量(kg) | Col4: 得標價(HKD+JPY)
       // Col5: 代工費 | Col6: Fun Dollar折抵 | Col7: 活動折扣 | Col8: 日本消費稅 | Col9: 日本運費 | Col10: 日本手續費 | Col11: 其他 | Col12: 總計
       const imgEl = tr.querySelector("img");
-      const linkEl = tr.querySelector("a[href]");
-      const idCell = cellTexts[2] || "";
-      const idParts = idCell.split(/\s+/).filter(Boolean);
-      const auctionId = idParts.find((p) => /^[a-z]?\d{8,12}$/i.test(p)) || idParts[1] || "";
-      const orderNo = idParts.find((p) => /^HK\d+/i.test(p)) || idParts[0] || "";
+      const { orderId, funbidOrderNo, proxyUrl } = extractFunbidIdAndLink(tds[2], tr);
 
       const weightKg = parseFloat(cellTexts[3]) || 0;
       const bid = extractDualHKDAndJPY(cellTexts[4]);
@@ -217,15 +332,12 @@ export function parseBulkPastedTable(htmlStr, plainText) {
       const fxRate = bid.hkd > 0 && bid.jpy > 0 ? round5(bid.hkd / bid.jpy) : 0;
       const totalCost = round2(bid.hkd + serviceFee + tax + localShip - discount);
 
-      const proxyUrl =
-        linkEl?.getAttribute("href") ||
-        (auctionId ? `https://page.auctions.yahoo.co.jp/jp/auction/${auctionId}` : "");
-
       items.push({
+        platform: "funbid",
         parcelNo: cellTexts[0] || "",
         photoUrl: imgEl?.getAttribute("src") || "",
-        orderId: auctionId || orderNo,
-        funbidOrderNo: orderNo,
+        orderId,
+        funbidOrderNo,
         model: "",
         weightKg,
         foreignCurrency: "JPY",
@@ -247,22 +359,27 @@ export function parseBulkPastedTable(htmlStr, plainText) {
     }
   }
 
-  // Fallback: Plain text line parser (tab-separated copy-paste)
+  // Fallback: Plain text line parser (tab-separated copy-paste / OCR)
   if (items.length === 0 && plainText) {
     const lines = plainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     for (const line of lines) {
       if (/包裹編號|得標價|共\s*\d+\s*件/.test(line)) continue;
       const dual = extractDualHKDAndJPY(line);
       if (dual.hkd > 0 || dual.jpy > 0) {
-        const aucM = line.match(/\b([a-z]?\d{9,11})\b/i);
-        const hkM = line.match(/\b(HK\d{5,8})\b/i);
+        const gluedM = line.match(/\b(HK\d+)([a-z]?\d{8,12}|m\d{8,13})\b/i);
+        const aucM = gluedM ? [gluedM[2], gluedM[2]] : line.match(/\b([a-z]\d{8,12}|\d{9,11}|m\d{8,13})\b/i);
+        const hkM = gluedM ? [gluedM[1], gluedM[1]] : line.match(/\b(HK\d{5,8})\b/i);
+        const itemId = aucM ? cleanFunbidItemId(aucM[1]) : "";
+        const funbidOrderNo = hkM ? hkM[1] : "";
         const wM = line.match(/\b(0\.\d{2,3}|[1-9]\.\d{2,3})\b/);
         const modelM = line.match(MODEL_REGEX);
         const fxRate = dual.hkd > 0 && dual.jpy > 0 ? round5(dual.hkd / dual.jpy) : 0;
         items.push({
+          platform: "funbid",
           parcelNo: "",
           photoUrl: "",
-          orderId: aucM ? aucM[1] : hkM ? hkM[1] : "",
+          orderId: itemId || funbidOrderNo,
+          funbidOrderNo,
           model: modelM ? modelM[1].toUpperCase() : "",
           weightKg: wM ? parseFloat(wM[1]) : 0,
           foreignCurrency: "JPY",
@@ -276,7 +393,7 @@ export function parseBulkPastedTable(htmlStr, plainText) {
           intlShipping: 0,
           discount: 0,
           totalCost: dual.hkd,
-          proxyUrl: aucM ? `https://page.auctions.yahoo.co.jp/jp/auction/${aucM[1]}` : "",
+          proxyUrl: itemId && /^[a-z]?\d{8,12}$/i.test(itemId) ? `https://page.auctions.yahoo.co.jp/jp/auction/${itemId}` : "",
           itemGrade: "Pre-Owned",
           conditions: ["Watch Only", "Used Condition"],
           labelNotes: ""
@@ -286,6 +403,65 @@ export function parseBulkPastedTable(htmlStr, plainText) {
   }
 
   return items;
+}
+
+// Placeholder parser isolated for Buyee until user shares a Buyee shipment table sample
+function parseBuyeeBulkTable(_htmlStr, plainText) {
+  const items = [];
+  if (!plainText) return items;
+
+  const lines = plainText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  for (const line of lines) {
+    const dual = extractDualHKDAndJPY(line);
+    const idM = line.match(/\b([a-z]\d{9,11}|m\d{9,12})\b/i);
+    if (!idM || dual.jpy <= 0) continue;
+
+    const modelM = line.match(MODEL_REGEX);
+    const fxRate = dual.hkd > 0 && dual.jpy > 0 ? round5(dual.hkd / dual.jpy) : 0;
+    const itemId = idM[1];
+    items.push({
+      platform: "buyee",
+      parcelNo: "",
+      photoUrl: "",
+      orderId: itemId,
+      funbidOrderNo: "",
+      model: modelM ? modelM[1].toUpperCase() : "",
+      weightKg: 0,
+      foreignCurrency: "JPY",
+      foreignPrice: dual.jpy,
+      unitPriceHKD: dual.hkd,
+      fxRate,
+      serviceFee: 0,
+      serviceFeeCurrency: "JPY",
+      tax: 0,
+      localShipping: 0,
+      intlShipping: 0,
+      discount: 0,
+      totalCost: dual.hkd,
+      proxyUrl: /^m\d+/i.test(itemId)
+        ? `https://jp.mercari.com/item/${itemId}`
+        : `https://page.auctions.yahoo.co.jp/jp/auction/${itemId}`,
+      itemGrade: "Pre-Owned",
+      conditions: ["Watch Only", "Used Condition"],
+      labelNotes: ""
+    });
+  }
+
+  return items;
+}
+
+// 1. Parse pasted Funbid / Buyee HTML Table or Tab-separated text (Ctrl+C -> Ctrl+V from browser!)
+export function parseBulkPastedTableWithMeta(htmlStr, plainText, selectedProxy = "") {
+  const platform = detectBulkPlatform(htmlStr, plainText, selectedProxy);
+  const items =
+    platform === "buyee"
+      ? parseBuyeeBulkTable(htmlStr, plainText)
+      : parseFunbidBulkTable(htmlStr, plainText);
+  return { platform, items };
+}
+
+export function parseBulkPastedTable(htmlStr, plainText, selectedProxy = "") {
+  return parseBulkPastedTableWithMeta(htmlStr, plainText, selectedProxy).items;
 }
 
 // 2. Upload Funbid/Buyee Consolidated Screenshot OR PDF -> Extract ALL 10-20 rows!
@@ -301,8 +477,8 @@ export async function runBulkFileExtract(file, geminiApiKey, onProgress) {
 Extract EVERY single watch row (ignore the header row and bottom "共 N 件" summary total row).
 For Funbid tables:
 - parcelNo: 包裹編號 (e.g. "223922")
-- orderId: Yahoo/Mercari item ID under 訂單/商品ID (e.g. "t1219043003", "1219363164", "o1223588555")
-- funbidOrderNo: HK order code (e.g. "HK406994")
+- orderId: ONLY the 2nd line Yahoo/Mercari item ID under 訂單/商品ID (e.g. "q1245534401", "t1219043003", "1219363164", "m1234567890"). NEVER include or concatenate the Funbid "HK..." order number!
+- funbidOrderNo: HK order code on the 1st line only (e.g. "HK453507", "HK406994")
 - weightKg: number from 重量(kg) (e.g. 0.074)
 - unitPriceHKD: HKD amount from 得標價 (e.g. 53.6)
 - foreignPrice: JPY amount from 得標價 (e.g. 1000)
@@ -329,7 +505,13 @@ Return ONLY a valid JSON array of objects:
   }
 ]`;
 
-    const arr = await callGeminiJSON(geminiApiKey, prompt, isPdf ? "application/pdf" : file.type || "image/png", base64);
+    const arr = await callGeminiJSON(
+      geminiApiKey,
+      prompt,
+      isPdf ? "application/pdf" : file.type || "image/png",
+      base64,
+      notify
+    );
     if (!Array.isArray(arr)) throw new Error("AI did not return a row list.");
 
     return arr.map((r) => {
@@ -341,13 +523,16 @@ Return ONLY a valid JSON array of objects:
       const discount = Math.abs(Number(r.discount) || 0);
       const fxRate = unitPriceHKD > 0 && foreignPrice > 0 ? round5(unitPriceHKD / foreignPrice) : 0;
       const totalCost = round2(unitPriceHKD + serviceFee + tax + localShipping - discount);
-      const orderId = String(r.orderId || r.funbidOrderNo || "").trim();
+      const cleanedId = cleanFunbidItemId(r.orderId);
+      const funbidOrderNo = String(r.funbidOrderNo || "").trim();
+      const orderId = cleanedId || funbidOrderNo;
 
       return {
+        platform: "funbid",
         parcelNo: String(r.parcelNo || ""),
         photoUrl: "",
         orderId,
-        funbidOrderNo: String(r.funbidOrderNo || ""),
+        funbidOrderNo,
         model: String(r.model || ""),
         weightKg: Number(r.weightKg) || 0,
         foreignCurrency: "JPY",
@@ -395,24 +580,79 @@ function fileToBase64(file) {
   });
 }
 
-async function callGeminiJSON(apiKey, prompt, mimeType, base64) {
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: base64 } }]
-          }
-        ],
-        generationConfig: { responseMimeType: "application/json" }
-      })
+function stripJsonCodeFences(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+}
+
+async function callGeminiJSON(apiKey, prompt, mimeType, base64, onProgress) {
+  const notify = (msg) => typeof onProgress === "function" && onProgress(msg);
+  let lastError = null;
+
+  for (let i = 0; i < GEMINI_MODELS.length; i++) {
+    const model = GEMINI_MODELS[i];
+    notify(i === 0 ? `Scanning with ${model}...` : `Trying fallback model ${model}...`);
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const generationConfig =
+        attempt === 0
+          ? { responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "low" } }
+          : { responseMimeType: "application/json" };
+
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [
+              {
+                parts: [{ text: prompt }, { inline_data: { mime_type: mimeType, data: base64 } }]
+              }
+            ],
+            generationConfig
+          })
+        }
+      );
+
+      const text = await res.text();
+      let data = {};
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch {
+        data = {};
+      }
+
+      if (!res.ok) {
+        const msg = data?.error?.message || `Gemini API error (${res.status})`;
+        if (attempt === 0 && res.status === 400 && /thinkingConfig|thinkingLevel/i.test(msg)) {
+          continue;
+        }
+        const retryable =
+          [404, 429, 500, 503].includes(res.status) ||
+          /quota|rate.?limit|not found|overloaded|unavailable|exhausted/i.test(msg);
+        if (retryable) {
+          lastError = new Error(`${model}: ${msg}`);
+          break;
+        }
+        throw new Error(msg);
+      }
+
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const nonThoughtText = parts
+        .filter((p) => !p?.thought && typeof p?.text === "string")
+        .map((p) => p.text)
+        .join("\n")
+        .trim();
+      const raw = nonThoughtText || parts?.[0]?.text || "[]";
+      return JSON.parse(stripJsonCodeFences(raw));
     }
+  }
+
+  throw new Error(
+    `All Gemini models failed (${GEMINI_MODELS.join(" → ")}). Last error: ${lastError?.message || "Unknown error"}`
   );
-  const data = await res.json();
-  if (!res.ok) throw new Error(data?.error?.message || `Gemini API error (${res.status})`);
-  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text || "[]";
-  return JSON.parse(raw);
 }
