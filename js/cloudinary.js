@@ -194,29 +194,35 @@ export async function syncPhotosListToCloudinary(urls, settings, options = {}) {
     includeGithub = false,
     urlCache = new Map(),
     baseHref = GITHUB_PAGES_PHOTOS_BASE,
+    concurrency = 3,
     onStatus
   } = options;
 
-  const outUrls = [];
+  const list = (urls || []).map((raw) => String(raw || "").trim()).filter(Boolean);
+  const resolved = new Array(list.length);
   const bytesByUrl = {};
   let syncedCount = 0;
   let failedCount = 0;
   let addedBytes = 0;
 
-  for (const raw of urls || []) {
-    const u = String(raw || "").trim();
-    if (!u) continue;
+  // Deduplicate in-flight promises for identical fetch URLs within the same batch
+  const inFlight = new Map();
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(concurrency, list.length || 1));
+
+  async function processOne(idx) {
+    const u = list[idx];
 
     if (u.startsWith("data:") || /res\.cloudinary\.com/i.test(u)) {
-      if (!outUrls.includes(u)) outUrls.push(u);
-      continue;
+      resolved[idx] = u;
+      return;
     }
 
     const isGh = isGithubPhotoUrl(u);
     const isExt = isExternalPhotoUrl(u);
     if (!isExt && !(includeGithub && isGh)) {
-      if (!outUrls.includes(u)) outUrls.push(u);
-      continue;
+      resolved[idx] = u;
+      return;
     }
 
     const fetchUrl = isGh && !/^https?:\/\//i.test(u)
@@ -225,24 +231,47 @@ export async function syncPhotosListToCloudinary(urls, settings, options = {}) {
 
     if (urlCache.has(fetchUrl)) {
       const cached = urlCache.get(fetchUrl);
-      if (!outUrls.includes(cached.url)) outUrls.push(cached.url);
+      resolved[idx] = cached.url;
       if (cached.bytes) bytesByUrl[cached.url] = cached.bytes;
-      continue;
+      syncedCount += 1;
+      return;
     }
 
     try {
-      const uploaded = await uploadPhotoFromUrl(fetchUrl, settings, onStatus);
-      urlCache.set(fetchUrl, { url: uploaded.url, bytes: uploaded.bytes || 0 });
-      if (!outUrls.includes(uploaded.url)) outUrls.push(uploaded.url);
-      if (uploaded.bytes) {
-        bytesByUrl[uploaded.url] = uploaded.bytes;
-        addedBytes += uploaded.bytes;
+      let promise = inFlight.get(fetchUrl);
+      const isOwner = !promise;
+      if (!promise) {
+        promise = uploadPhotoFromUrl(fetchUrl, settings, onStatus);
+        inFlight.set(fetchUrl, promise);
       }
+      const uploaded = await promise;
+      if (isOwner) {
+        urlCache.set(fetchUrl, { url: uploaded.url, bytes: uploaded.bytes || 0 });
+        if (uploaded.bytes) addedBytes += uploaded.bytes;
+      }
+      resolved[idx] = uploaded.url;
+      if (uploaded.bytes) bytesByUrl[uploaded.url] = uploaded.bytes;
       syncedCount += 1;
     } catch {
       failedCount += 1;
-      if (!outUrls.includes(u)) outUrls.push(u);
+      resolved[idx] = u;
+    } finally {
+      inFlight.delete(fetchUrl);
     }
+  }
+
+  async function worker() {
+    while (cursor < list.length) {
+      const idx = cursor++;
+      await processOne(idx);
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  const outUrls = [];
+  for (const url of resolved) {
+    if (url && !outUrls.includes(url)) outUrls.push(url);
   }
 
   return {

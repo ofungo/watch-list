@@ -32,7 +32,9 @@ import {
   computeWatchCosts,
   round2,
   round5,
-  parseBatchSortKey
+  parseBatchSortKey,
+  APP_VERSION,
+  APP_BUILD_DATE
 } from "./constants.js";
 
 import {
@@ -63,6 +65,7 @@ import {
   parseLetaoEndDate,
   fetchListingDetails,
   extractPhotosFromClipboard,
+  extractAuctionIdFromInput,
   buildBookmarkletHref
 } from "./fetcher.js";
 import {
@@ -91,6 +94,8 @@ const undoManager = createUndoRedoManager(40);
 const state = {
   user: null,
   activeTab: "watches",
+  activeDrawer: null, // null | 'analytics' | 'history'
+  bulkJobRunning: false,
   viewMode: "table", // 'table' | 'grid'
   columnsMode: localStorage.getItem("wl_cols_mode") || "compact", // 'compact' | 'detailed'
   groupByBatch: true,
@@ -301,6 +306,14 @@ function initStaticControls() {
 
   const savedGemini = localStorage.getItem("wl_gemini_api_key") || "";
   if (savedGemini) $("set-gemini-key").value = savedGemini;
+
+  ["app-version-badge", "auth-version-badge"].forEach((id) => {
+    const el = $(id);
+    if (el) {
+      el.textContent = APP_VERSION;
+      el.title = `Watch List ${APP_VERSION} · Built ${APP_BUILD_DATE}`;
+    }
+  });
   syncUndoRedoButtons();
 }
 
@@ -600,7 +613,7 @@ async function commitTrackedChange({
     );
     state.changeLogs.unshift(entry);
     if (state.changeLogs.length > 500) state.changeLogs.length = 500;
-    if (state.activeTab === "history") renderHistoryView();
+    if (state.activeDrawer === "history") renderHistoryView();
   } catch (err) {
     console.warn("Change log write skipped:", err);
   }
@@ -626,7 +639,7 @@ async function performUndo() {
       state.changeLogs
     );
     state.changeLogs.unshift(log);
-    if (state.activeTab === "history") renderHistoryView();
+    if (state.activeDrawer === "history") renderHistoryView();
     toast(`Undid: ${entry.label}`, "info");
   } catch (err) {
     toast(`Undo failed: ${err.message}`, "error");
@@ -653,7 +666,7 @@ async function performRedo() {
       state.changeLogs
     );
     state.changeLogs.unshift(log);
-    if (state.activeTab === "history") renderHistoryView();
+    if (state.activeDrawer === "history") renderHistoryView();
     toast(`Redid: ${entry.label}`, "info");
   } catch (err) {
     toast(`Redo failed: ${err.message}`, "error");
@@ -705,7 +718,7 @@ function getSortedBatchList() {
 function refreshDynamicFilterOptions() {
   const batches = getSortedBatchList();
   const latestBatch = batches[0] || "";
-  $("hero-latest-batch").textContent = latestBatch ? `Latest Batch: #${latestBatch}` : "No batches yet";
+  $("hero-latest-batch").textContent = latestBatch ? `#${latestBatch}` : "—";
 
   const batchSel = $("wl-filter-batch");
   const curBatch = batchSel.value;
@@ -2469,7 +2482,22 @@ async function handleApplyBulkEdit(e) {
   }
 }
 
-async function handleSyncPhotosToCloudinary(targetWatches, includeGithub = false, statusEl = null) {
+function setBulkJobProgress(msg = "") {
+  const pill = $("bulk-action-progress");
+  if (!pill) return;
+  if (msg) {
+    pill.textContent = msg;
+    pill.classList.remove("hidden");
+  } else {
+    pill.textContent = "";
+    pill.classList.add("hidden");
+  }
+}
+
+async function handleSyncPhotosToCloudinary(targetWatches, includeGithub = false, statusEl = null, opts = {}) {
+  if (state.bulkJobRunning) {
+    return toast("Another photo or fetch job is already running — please wait.", "info");
+  }
   if (!isCloudinaryConfigured(state.settings)) {
     return toast("Configure Cloudinary in Import & Settings first.", "error");
   }
@@ -2480,7 +2508,22 @@ async function handleSyncPhotosToCloudinary(targetWatches, includeGithub = false
   });
 
   if (!eligible.length) {
-    const msg = includeGithub ? "No external or GitHub photos left to sync." : "No external proxy photos need syncing!";
+    const fetchable = targetWatches.filter((w) => {
+      const aid = extractAuctionIdFromInput(w.orderId, w.proxyUrl);
+      return Boolean((aid || w.proxyUrl) && getWatchPhotos(w).length <= 1);
+    });
+    const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+    if (fetcherUrl && fetchable.length) {
+      const goFetch = confirm(
+        `Existing thumbnails on these ${targetWatches.length} watch(es) are already hosted on Cloudinary.\n\nWould you like to run "Fetch Details" on ${fetchable.length} watch(es) to grab all seller gallery photos (1..N), Purchase Date & Model No. instead?`
+      );
+      if (goFetch) {
+        return handleFetchDetailsForWatches(fetchable, statusEl, opts);
+      }
+    }
+    const msg = includeGithub
+      ? "No external or GitHub photos left to sync."
+      : "Existing thumbnails are already on Cloudinary — use Fetch Details or the Option 6A Bookmarklet to pull all seller gallery photos.";
     if (statusEl) statusEl.textContent = msg;
     return toast(msg, "info");
   }
@@ -2489,151 +2532,274 @@ async function handleSyncPhotosToCloudinary(targetWatches, includeGithub = false
     return;
   }
 
+  const btn = opts.triggerBtn || null;
+  const origLabel = btn ? btn.textContent : "";
+  state.bulkJobRunning = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Syncing...";
+  }
+  toast(`Syncing photos for ${eligible.length} watch(es) to Cloudinary...`, "info");
+
   const urlCache = new Map();
   const watchChanges = [];
   let totalSynced = 0;
   let totalFailed = 0;
+  let done = 0;
+  let cursor = 0;
+  const workers = Math.min(3, eligible.length);
 
-  for (let i = 0; i < eligible.length; i++) {
-    const w = eligible[i];
-    if (statusEl) statusEl.textContent = `Syncing ${i + 1}/${eligible.length} (${w.model || w.orderId || w.id})...`;
-    const photos = getWatchPhotos(w);
-    const res = await syncPhotosListToCloudinary(photos, state.settings, { includeGithub, urlCache });
-    totalSynced += res.syncedCount;
-    totalFailed += res.failedCount;
-    if (res.syncedCount > 0) {
-      const before = cloneDoc(w);
-      const after = {
-        ...cloneDoc(w),
-        photoUrl: res.photoUrl,
-        photos: res.photos,
-        photoBytes: { ...(w.photoBytes || {}), ...res.bytesByUrl }
-      };
-      watchChanges.push({ id: w.id, before, after });
+  try {
+    const runWorker = async () => {
+      while (cursor < eligible.length) {
+        const idx = cursor++;
+        const w = eligible[idx];
+        const progressMsg = `⏳ Syncing ${done}/${eligible.length} (${w.model || w.orderId || w.id})...`;
+        if (statusEl) statusEl.textContent = progressMsg;
+        else setBulkJobProgress(progressMsg);
+
+        const photos = getWatchPhotos(w);
+        const res = await syncPhotosListToCloudinary(photos, state.settings, { includeGithub, urlCache, concurrency: 3 });
+        totalSynced += res.syncedCount;
+        totalFailed += res.failedCount;
+        if (res.syncedCount > 0) {
+          const before = cloneDoc(w);
+          const after = {
+            ...cloneDoc(w),
+            photoUrl: res.photoUrl,
+            photos: res.photos,
+            photoBytes: { ...(w.photoBytes || {}), ...res.bytesByUrl }
+          };
+          watchChanges.push({ id: w.id, before, after });
+        }
+        done += 1;
+        const stepMsg = `⏳ Syncing ${done}/${eligible.length} (${totalSynced} uploaded)`;
+        if (statusEl) statusEl.textContent = stepMsg;
+        else setBulkJobProgress(stepMsg);
+      }
+    };
+
+    await Promise.all(Array.from({ length: workers }, () => runWorker()));
+
+    if (watchChanges.length) {
+      await commitTrackedChange({
+        actionType: "Photo Sync",
+        summary: `Synced ${totalSynced} photo(s) across ${watchChanges.length} watch(es) to Cloudinary`,
+        watchChanges,
+        customDiffs: [
+          { field: "photos", label: "Cloudinary", before: includeGithub ? "External/GitHub" : "External", after: `${totalSynced} uploaded${totalFailed ? ` (${totalFailed} failed)` : ""}` }
+        ]
+      });
+    }
+
+    const doneMsg = `Done: ${totalSynced} photo(s) synced across ${watchChanges.length} watch(es)${totalFailed ? ` · ${totalFailed} failed` : ""}.`;
+    if (statusEl) statusEl.textContent = doneMsg;
+    renderCloudinaryUsageUI();
+    toast(doneMsg, totalSynced > 0 ? "success" : "info");
+  } catch (err) {
+    const errMsg = `Sync failed: ${err.message}`;
+    if (statusEl) statusEl.textContent = errMsg;
+    toast(errMsg, "error");
+  } finally {
+    state.bulkJobRunning = false;
+    setBulkJobProgress("");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origLabel;
     }
   }
-
-  if (watchChanges.length) {
-    await commitTrackedChange({
-      actionType: "Photo Sync",
-      summary: `Synced ${totalSynced} photo(s) across ${watchChanges.length} watch(es) to Cloudinary`,
-      watchChanges,
-      customDiffs: [
-        { field: "photos", label: "Cloudinary", before: includeGithub ? "External/GitHub" : "External", after: `${totalSynced} uploaded${totalFailed ? ` (${totalFailed} failed)` : ""}` }
-      ]
-    });
-  }
-
-  const doneMsg = `Done: ${totalSynced} photo(s) synced across ${watchChanges.length} watch(es)${totalFailed ? ` · ${totalFailed} failed` : ""}.`;
-  if (statusEl) statusEl.textContent = doneMsg;
-  renderCloudinaryUsageUI();
-  toast(doneMsg, totalSynced > 0 ? "success" : "info");
 }
 
-async function handleFetchDetailsForWatches(targetWatches, statusEl = null) {
+async function handleFetchDetailsForWatches(targetWatches, statusEl = null, opts = {}) {
+  if (state.bulkJobRunning) {
+    return toast("Another photo or fetch job is already running — please wait.", "info");
+  }
   const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
   if (!fetcherUrl) {
-    return toast("Set up Option 6B Apps Script URL in Import & Settings → Section 6 (or use Option 6A Bookmarklet).", "info");
+    const msg = "Set up your Option 6B Apps Script URL in Import & Settings → Section 6 (or use Option 6A Bookmarklet).";
+    if (statusEl) statusEl.textContent = msg;
+    return toast(msg, "info");
   }
   if (!targetWatches.length) return;
+
+  const btn = opts.triggerBtn || null;
+  const origLabel = btn ? btn.textContent : "";
+  state.bulkJobRunning = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Fetching...";
+  }
+  toast(`Fetching Date, Model & photos for ${targetWatches.length} watch(es)...`, "info");
 
   const shouldCloudSync = isCloudinaryConfigured(state.settings);
   const urlCache = new Map();
   const detailCache = new Map();
+  const inFlightFetch = new Map();
   const watchChanges = [];
   let fetchedCount = 0;
+  let failedCount = 0;
+  let skippedCount = 0;
   let photosFound = 0;
+  let done = 0;
+  let cursor = 0;
+  const workers = Math.min(3, targetWatches.length);
 
-  for (let i = 0; i < targetWatches.length; i++) {
-    const w = targetWatches[i];
-    const key = String(w.orderId || w.proxyUrl || "").trim().toLowerCase();
-    if (!key) continue;
-    if (statusEl) statusEl.textContent = `Fetching ${i + 1}/${targetWatches.length} (${w.orderId || w.model})...`;
+  try {
+    const runWorker = async () => {
+      while (cursor < targetWatches.length) {
+        const idx = cursor++;
+        const w = targetWatches[idx];
+        const rawModel = String(w.model || "").trim();
+        const resolvedId =
+          extractAuctionIdFromInput(w.orderId, w.proxyUrl) ||
+          (/^[a-z]\d{8,12}$/i.test(rawModel) ? rawModel : "");
+        const key = String(resolvedId || w.proxyUrl || "").trim().toLowerCase();
+        if (!key) {
+          skippedCount += 1;
+          done += 1;
+          continue;
+        }
 
-    let info = detailCache.get(key);
-    if (info === undefined) {
-      try {
-        info = await fetchListingDetails(w.orderId, w.proxyUrl, fetcherUrl);
-        fetchedCount += 1;
-      } catch (err) {
-        console.warn("Fetch failed for", w.orderId, err);
-        info = null;
+        const startMsg = `⏳ Fetching ${done + 1}/${targetWatches.length} (${resolvedId || w.model || "listing"})...`;
+        if (statusEl) statusEl.textContent = startMsg;
+        else setBulkJobProgress(startMsg);
+
+        let info = detailCache.get(key);
+        if (info === undefined) {
+          try {
+            let p = inFlightFetch.get(key);
+            const isOwner = !p;
+            if (!p) {
+              p = fetchListingDetails(resolvedId, w.proxyUrl, fetcherUrl);
+              inFlightFetch.set(key, p);
+            }
+            info = await p;
+            if (isOwner) {
+              detailCache.set(key, info);
+              fetchedCount += 1;
+            }
+          } catch (err) {
+            console.warn("Fetch failed for", resolvedId || w.orderId, err);
+            detailCache.set(key, null);
+            failedCount += 1;
+            info = null;
+          } finally {
+            inFlightFetch.delete(key);
+          }
+        }
+
+        if (info) {
+          const before = cloneDoc(w);
+          const after = cloneDoc(w);
+          let changed = false;
+
+          if (info.purchaseDate && info.purchaseDate !== after.purchaseDate) {
+            after.purchaseDate = info.purchaseDate;
+            changed = true;
+          }
+          if (info.title && info.title !== after.listingTitle) {
+            after.listingTitle = info.title;
+            changed = true;
+          }
+          if (!(after.model || "").trim() && info.model && after.orderGroupType !== "lot") {
+            after.model = info.model;
+            changed = true;
+          }
+          if (info.photos.length) {
+            photosFound += info.photos.length;
+            const existingPhotos = getWatchPhotos(after);
+            const alreadyAllCloud =
+              existingPhotos.length >= info.photos.length &&
+              existingPhotos.every((u) => /res\.cloudinary\.com/i.test(u));
+
+            if (!alreadyAllCloud) {
+              let nextPhotos = info.photos;
+              let nextBytes = { ...(after.photoBytes || {}) };
+              if (shouldCloudSync) {
+                const sRes = await syncPhotosListToCloudinary(info.photos, state.settings, {
+                  includeGithub: false,
+                  urlCache,
+                  concurrency: 3
+                });
+                nextPhotos = sRes.photos;
+                nextBytes = { ...nextBytes, ...sRes.bytesByUrl };
+              }
+              after.photos = nextPhotos;
+              after.photoUrl = nextPhotos[0] || after.photoUrl;
+              after.photoBytes = nextBytes;
+              changed = true;
+            }
+          }
+
+          if (changed) watchChanges.push({ id: w.id, before, after });
+        }
+
+        done += 1;
+        const stepMsg = `⏳ Fetching ${done}/${targetWatches.length} · ${photosFound} photos`;
+        if (statusEl) statusEl.textContent = stepMsg;
+        else setBulkJobProgress(stepMsg);
       }
-      detailCache.set(key, info);
-    }
-    if (!info) continue;
+    };
 
-    const before = cloneDoc(w);
-    const after = cloneDoc(w);
-    let changed = false;
+    await Promise.all(Array.from({ length: workers }, () => runWorker()));
 
-    if (info.purchaseDate && info.purchaseDate !== after.purchaseDate) {
-      after.purchaseDate = info.purchaseDate;
-      changed = true;
-    }
-    if (info.title && info.title !== after.listingTitle) {
-      after.listingTitle = info.title;
-      changed = true;
-    }
-    if (!(after.model || "").trim() && info.model && after.orderGroupType !== "lot") {
-      after.model = info.model;
-      changed = true;
-    }
-    if (info.photos.length) {
-      photosFound += info.photos.length;
-      let nextPhotos = info.photos;
-      let nextBytes = { ...(after.photoBytes || {}) };
-      if (shouldCloudSync) {
-        const sRes = await syncPhotosListToCloudinary(info.photos, state.settings, { includeGithub: false, urlCache });
-        nextPhotos = sRes.photos;
-        nextBytes = { ...nextBytes, ...sRes.bytesByUrl };
-      }
-      after.photos = nextPhotos;
-      after.photoUrl = nextPhotos[0] || after.photoUrl;
-      after.photoBytes = nextBytes;
-      changed = true;
+    if (watchChanges.length) {
+      await commitTrackedChange({
+        actionType: "Photo Sync",
+        summary: `Fetched Date, Model & photos for ${watchChanges.length} watch(es)`,
+        watchChanges,
+        customDiffs: [{ field: "photos", label: "Fetched", before: `${fetchedCount} listings`, after: `${photosFound} seller photos` }]
+      });
     }
 
-    if (changed) watchChanges.push({ id: w.id, before, after });
+    const parts = [`Fetched ${fetchedCount}/${targetWatches.length} listing(s)`, `Updated ${watchChanges.length} watch(es) (${photosFound} photos)`];
+    if (failedCount) parts.push(`${failedCount} failed`);
+    if (skippedCount) parts.push(`${skippedCount} skipped (no ID/link)`);
+    const msg = `${parts.join(" · ")}.`;
+    if (statusEl) statusEl.textContent = msg;
+    toast(msg, watchChanges.length ? "success" : failedCount ? "error" : "info");
+  } catch (err) {
+    const errMsg = `Fetch error: ${err.message}`;
+    if (statusEl) statusEl.textContent = errMsg;
+    toast(errMsg, "error");
+  } finally {
+    state.bulkJobRunning = false;
+    setBulkJobProgress("");
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origLabel;
+    }
   }
-
-  if (watchChanges.length) {
-    await commitTrackedChange({
-      actionType: "Photo Sync",
-      summary: `Fetched Date, Model & photos for ${watchChanges.length} watch(es)`,
-      watchChanges,
-      customDiffs: [{ field: "photos", label: "Fetched", before: `${fetchedCount} listings`, after: `${photosFound} seller photos` }]
-    });
-  }
-
-  const msg = `Fetched ${fetchedCount}/${targetWatches.length} listing(s) · Updated ${watchChanges.length} watch(es) (${photosFound} photos).`;
-  if (statusEl) statusEl.textContent = msg;
-  toast(msg, watchChanges.length ? "success" : "info");
 }
 
 async function handleCleanDuplicateModels() {
+  const yahooIdRe = /^[a-z]\d{8,12}$/i;
   const targets = state.watches.filter((w) => {
-    const m = String(w.model || "").trim().toLowerCase();
-    const o = String(w.orderId || "").trim().toLowerCase();
-    return Boolean(m && o && m === o);
+    const m = String(w.model || "").trim();
+    const o = String(w.orderId || "").trim();
+    return Boolean((m && o && m.toLowerCase() === o.toLowerCase()) || (m && yahooIdRe.test(m)));
   });
 
-  if (!targets.length) return toast("No watches have a duplicated auction ID as their model name!", "info");
-  if (!confirm(`Clear duplicated auction ID from Model No. (and matching duplicate Cell Note) on ${targets.length} watch(es)?\n\nYou can undo this anytime with Ctrl+Z.`)) return;
+  if (!targets.length) return toast("No watches have a duplicated or raw Yahoo auction ID as their model name!", "info");
+  if (!confirm(`Clear duplicated / raw auction ID from Model No. (preserving it in Order ID) on ${targets.length} watch(es)?\n\nYou can undo this anytime with Ctrl+Z.`)) return;
 
   const watchChanges = targets.map((w) => {
     const before = cloneDoc(w);
     const after = cloneDoc(w);
+    const rawModel = String(after.model || "").trim();
+    if (!String(after.orderId || "").trim() && yahooIdRe.test(rawModel)) {
+      after.orderId = rawModel;
+    }
     after.model = "";
     const oid = String(after.orderId || "").trim().toLowerCase();
-    if (String(after.labelNotes || "").trim().toLowerCase() === oid) after.labelNotes = "";
-    if (String(after.cellNote || "").trim().toLowerCase() === oid) after.cellNote = "";
+    if (oid && String(after.labelNotes || "").trim().toLowerCase() === oid) after.labelNotes = "";
+    if (oid && String(after.cellNote || "").trim().toLowerCase() === oid) after.cellNote = "";
     return { id: w.id, before, after };
   });
 
   await commitTrackedChange({
     actionType: "Cleanup",
-    summary: `Cleared duplicated auction IDs from ${watchChanges.length} blank-model watch(es)`,
+    summary: `Cleared duplicated/raw auction IDs from ${watchChanges.length} blank-model watch(es)`,
     watchChanges
   });
   toast(`Cleaned ${watchChanges.length} watch(es) — blank models now show "+ Enter Model No.".`, "success");
@@ -2798,9 +2964,9 @@ function renderAll() {
   renderWatchesView();
   renderPartsView();
   renderLabelsView();
-  renderAnalyticsView();
+  if (state.activeDrawer === "analytics") renderAnalyticsView();
   renderCloudinaryUsageUI();
-  if (state.activeTab === "history") renderHistoryView();
+  if (state.activeDrawer === "history") renderHistoryView();
 }
 
 // ==================== WATCH ADD / EDIT MODAL ====================
@@ -3590,17 +3756,51 @@ function checkDeepLinkHash() {
   if (m && state.watches.some((w) => w.id === m[1])) openWatchModal(m[1]);
 }
 
+function closeDrawer() {
+  state.activeDrawer = null;
+  ["analytics", "history"].forEach((name) => {
+    const el = $(`drawer-${name}`);
+    if (el) el.classList.add("hidden");
+  });
+  ["btn-open-analytics", "btn-open-history"].forEach((id) => {
+    const btn = $(id);
+    if (btn) btn.classList.remove("active");
+  });
+  document.querySelectorAll("[data-open-drawer]").forEach((btn) => btn.classList.remove("active"));
+}
+
+function openDrawer(name) {
+  if (!["analytics", "history"].includes(name)) return;
+  closeDrawer();
+  state.activeDrawer = name;
+  const el = $(`drawer-${name}`);
+  if (el) el.classList.remove("hidden");
+  const iconBtn = $(`btn-open-${name}`);
+  if (iconBtn) iconBtn.classList.add("active");
+  document.querySelectorAll(`[data-open-drawer="${name}"]`).forEach((btn) => btn.classList.add("active"));
+  if (name === "analytics") renderAnalyticsView();
+  if (name === "history") renderHistoryView();
+}
+
+function toggleDrawer(name) {
+  if (state.activeDrawer === name) closeDrawer();
+  else openDrawer(name);
+}
+
 function switchTab(tabName) {
+  if (tabName === "analytics" || tabName === "history") {
+    return openDrawer(tabName);
+  }
+  closeDrawer();
   state.activeTab = tabName;
-  ["watches", "parts", "labels", "analytics", "history", "settings"].forEach((t) => {
-    $(`view-${t}`).classList.toggle("hidden", t !== tabName);
+  ["watches", "parts", "labels", "settings"].forEach((t) => {
+    const el = $(`view-${t}`);
+    if (el) el.classList.toggle("hidden", t !== tabName);
   });
   document.querySelectorAll("[data-tab]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.tab === tabName);
   });
   if (tabName === "labels") renderLabelsView();
-  if (tabName === "analytics") renderAnalyticsView();
-  if (tabName === "history") renderHistoryView();
   if (tabName === "settings") renderCloudinaryUsageUI();
 }
 
@@ -3733,7 +3933,23 @@ function wireEvents() {
   $("btn-add-part").addEventListener("click", () => openPartModal(null));
   $("btn-open-batch-split").addEventListener("click", () => openBatchSplitModal(""));
   $("btn-open-bulk").addEventListener("click", openBulkModal);
-  $("btn-hero-bulk").addEventListener("click", openBulkModal);
+  $("btn-open-analytics").addEventListener("click", () => toggleDrawer("analytics"));
+  $("btn-open-history").addEventListener("click", () => toggleDrawer("history"));
+  $("app-version-badge").addEventListener("click", () => toggleDrawer("history"));
+  document.querySelectorAll("[data-open-drawer]").forEach((btn) => {
+    btn.addEventListener("click", () => toggleDrawer(btn.dataset.openDrawer));
+  });
+  document.querySelectorAll("[data-close-drawer]").forEach((btn) => {
+    btn.addEventListener("click", () => closeDrawer());
+  });
+  ["drawer-analytics", "drawer-history"].forEach((id) => {
+    const el = $(id);
+    if (el) {
+      el.addEventListener("click", (e) => {
+        if (e.target === el) closeDrawer();
+      });
+    }
+  });
   $("btn-hero-print-latest").addEventListener("click", () => {
     const latest = getSortedBatchList()[0];
     if (!latest) return toast("No watches yet.", "info");
@@ -4019,13 +4235,13 @@ function wireEvents() {
     switchTab("labels");
     toast(`Added ${ids.length} selected watch(es) to Print Labels.`, "success");
   });
-  $("btn-bulk-fetch-details").addEventListener("click", () => {
+  $("btn-bulk-fetch-details").addEventListener("click", (e) => {
     const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
-    handleFetchDetailsForWatches(targets);
+    handleFetchDetailsForWatches(targets, null, { triggerBtn: e.currentTarget });
   });
-  $("btn-bulk-sync-photos").addEventListener("click", () => {
+  $("btn-bulk-sync-photos").addEventListener("click", (e) => {
     const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
-    handleSyncPhotosToCloudinary(targets, false);
+    handleSyncPhotosToCloudinary(targets, false, null, { triggerBtn: e.currentTarget });
   });
   $("btn-bulk-delete").addEventListener("click", async () => {
     const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
@@ -4307,11 +4523,11 @@ function wireEvents() {
       toast(err.message, "error");
     }
   });
-  $("lightbox-fetch-photos").addEventListener("click", async () => {
+  $("lightbox-fetch-photos").addEventListener("click", async (e) => {
     const watchId = state.lightboxState.watchId;
     const w = state.watches.find((x) => x.id === watchId);
     if (!w) return;
-    await handleFetchDetailsForWatches([w], $("lightbox-status"));
+    await handleFetchDetailsForWatches([w], $("lightbox-status"), { triggerBtn: e.currentTarget });
     renderLightbox();
   });
   $("lightbox-del-photo").addEventListener("click", async () => {
@@ -4425,6 +4641,7 @@ function wireEvents() {
       $("note-popover").classList.add("hidden");
       $("cost-popover").classList.add("hidden");
       $("bk-split-popover").classList.add("hidden");
+      if (state.activeDrawer) closeDrawer();
       return;
     }
 
@@ -5050,8 +5267,8 @@ function wireEvents() {
     toast("Bookmarklet code copied to clipboard!", "success");
   });
 
-  $("btn-sync-ext-photos").addEventListener("click", () => {
-    handleSyncPhotosToCloudinary(state.watches, $("chk-sync-github-photos").checked, $("photo-sync-status"));
+  $("btn-sync-ext-photos").addEventListener("click", (e) => {
+    handleSyncPhotosToCloudinary(state.watches, $("chk-sync-github-photos").checked, $("photo-sync-status"), { triggerBtn: e.currentTarget });
   });
 
   $("btn-clean-dup-models").addEventListener("click", handleCleanDuplicateModels);

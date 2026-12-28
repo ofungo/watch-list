@@ -73,8 +73,12 @@ export function renderLabelCardHTML(watch, options = {}) {
       )}" />`
     : "";
 
+  const cardClasses = ["a4-label-card"];
+  if (showQr) cardClasses.push("has-qr");
+  if (bullets.length >= 4 || (showQr && bullets.length >= 3)) cardClasses.push("is-dense");
+
   return `
-    <div class="a4-label-card" data-watch-id="${escHtml(watch.id)}">
+    <div class="${cardClasses.join(" ")}" data-watch-id="${escHtml(watch.id)}">
       <div class="a4-label-photo">
         ${
           imgSrc
@@ -92,9 +96,9 @@ export function renderLabelCardHTML(watch, options = {}) {
         </div>
         <div class="a4-label-footer">
           ${showCost ? `<span class="a4-label-cost">${escHtml(costText)}</span>` : `<span></span>`}
-          ${qrHtml}
         </div>
       </div>
+      ${qrHtml}
       ${
         editable
           ? `<button type="button" class="label-remove-btn no-print" data-remove-label="${escHtml(watch.id)}" title="Remove from print queue">×</button>`

@@ -1,5 +1,8 @@
 // Shared domain constants matching the user's G-Shock Watch List & Band&Bezel workflow
 
+export const APP_VERSION = "v2.5.0";
+export const APP_BUILD_DATE = "2026-12-28";
+
 export const CONDITION_GROUPS = {
   completeness: {
     label: "Completeness",
