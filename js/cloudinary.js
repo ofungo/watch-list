@@ -1,5 +1,9 @@
-// Cloudinary Unsigned Upload + client-side image compression fallback
+// Cloudinary Unsigned Upload + Remote URL Sync + Variable 1..N Gallery Helper + Dynamic Usage Stats
 // Works seamlessly on mobile camera/gallery & desktop drag-and-drop
+
+const EST_BYTES_PER_CLOUDINARY_ASSET = 130 * 1024; // ~130 KB conservative estimate when byte size wasn't recorded
+const CLOUDINARY_FREE_CREDITS = 25;
+const GITHUB_PAGES_PHOTOS_BASE = "https://ofungo.github.io/watch-list/";
 
 export async function compressImageFile(file, maxDim = 900, quality = 0.84) {
   return new Promise((resolve, reject) => {
@@ -55,6 +59,49 @@ export function isCloudinaryConfigured(settings) {
   );
 }
 
+export function upgradeYahooPhotoUrl(url) {
+  const s = String(url || "").trim();
+  if (!s) return "";
+  try {
+    const decoded = s.includes("%2F") || s.includes("%2f") ? decodeURIComponent(s) : s;
+    const m = decoded.match(/auc-pctr\.c\.yimg\.jp\/i\/(auctions\.c\.yimg\.jp\/images\.auctions\.yahoo\.co\.jp\/[^\s"'?]+)/i);
+    if (m) return `https://${m[1]}`;
+    const direct = s.match(/https?:\/\/(auctions\.c\.yimg\.jp\/images\.auctions\.yahoo\.co\.jp\/[^\s"'?]+)/i);
+    if (direct) return `https://${direct[1]}`;
+  } catch {
+    // ignore malformed URI sequence
+  }
+  return s;
+}
+
+export function isExternalPhotoUrl(url) {
+  const s = String(url || "").trim();
+  if (!/^https?:\/\//i.test(s)) return false;
+  if (/res\.cloudinary\.com/i.test(s)) return false;
+  if (/ofungo\.github\.io\/watch-list\/photos\//i.test(s)) return false;
+  return true;
+}
+
+export function isGithubPhotoUrl(url) {
+  const s = String(url || "").trim();
+  return /^(?:\.\/)?photos\//i.test(s) || /ofungo\.github\.io\/watch-list\/photos\//i.test(s);
+}
+
+// Returns deduplicated photo list (0, 1, 3, 6, 7, N...) with cover photoUrl always first
+export function getWatchPhotos(w) {
+  const rawList = [w?.photoUrl, ...(Array.isArray(w?.photos) ? w.photos : [])];
+  const out = [];
+  const seen = new Set();
+  for (const raw of rawList) {
+    const s = String(raw || "").trim();
+    if (s && !seen.has(s)) {
+      seen.add(s);
+      out.push(s);
+    }
+  }
+  return out;
+}
+
 export async function uploadWatchPhoto(file, settings, onStatus) {
   const notify = (msg) => typeof onStatus === "function" && onStatus(msg);
 
@@ -84,6 +131,7 @@ export async function uploadWatchPhoto(file, settings, onStatus) {
     return {
       url: data.secure_url,
       publicId: data.public_id,
+      bytes: Number(data.bytes) || blob.size || 0,
       provider: "cloudinary"
     };
   }
@@ -94,7 +142,194 @@ export async function uploadWatchPhoto(file, settings, onStatus) {
   return {
     url: dataUrl,
     publicId: "",
+    bytes: dataUrl.length,
     provider: "inline-webp"
+  };
+}
+
+export async function uploadPhotoFromUrl(imageUrl, settings, onStatus) {
+  const notify = (msg) => typeof onStatus === "function" && onStatus(msg);
+  if (!isCloudinaryConfigured(settings)) {
+    throw new Error("Cloudinary is not configured in Import & Settings.");
+  }
+
+  const raw = String(imageUrl || "").trim();
+  const upgraded = upgradeYahooPhotoUrl(raw);
+  const candidates = upgraded && upgraded !== raw ? [upgraded, raw] : [raw];
+
+  const cloudName = settings.cloudinaryCloudName.trim();
+  const preset = settings.cloudinaryUploadPreset.trim();
+  const folder = (settings.cloudinaryFolder || "watch-list").trim();
+  let lastErr = null;
+
+  for (const candidate of candidates) {
+    try {
+      notify("Syncing remote photo to Cloudinary...");
+      const formData = new FormData();
+      formData.append("file", candidate);
+      formData.append("upload_preset", preset);
+      if (folder) formData.append("folder", folder);
+
+      const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
+        method: "POST",
+        body: formData
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error?.message || `Cloudinary URL upload failed (${res.status})`);
+      return {
+        url: data.secure_url,
+        publicId: data.public_id,
+        bytes: Number(data.bytes) || 0,
+        provider: "cloudinary"
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr || new Error("Cloudinary remote upload failed.");
+}
+
+export async function syncPhotosListToCloudinary(urls, settings, options = {}) {
+  const {
+    includeGithub = false,
+    urlCache = new Map(),
+    baseHref = GITHUB_PAGES_PHOTOS_BASE,
+    onStatus
+  } = options;
+
+  const outUrls = [];
+  const bytesByUrl = {};
+  let syncedCount = 0;
+  let failedCount = 0;
+  let addedBytes = 0;
+
+  for (const raw of urls || []) {
+    const u = String(raw || "").trim();
+    if (!u) continue;
+
+    if (u.startsWith("data:") || /res\.cloudinary\.com/i.test(u)) {
+      if (!outUrls.includes(u)) outUrls.push(u);
+      continue;
+    }
+
+    const isGh = isGithubPhotoUrl(u);
+    const isExt = isExternalPhotoUrl(u);
+    if (!isExt && !(includeGithub && isGh)) {
+      if (!outUrls.includes(u)) outUrls.push(u);
+      continue;
+    }
+
+    const fetchUrl = isGh && !/^https?:\/\//i.test(u)
+      ? `${baseHref.replace(/\/$/, "")}/${u.replace(/^\.?\//, "")}`
+      : u;
+
+    if (urlCache.has(fetchUrl)) {
+      const cached = urlCache.get(fetchUrl);
+      if (!outUrls.includes(cached.url)) outUrls.push(cached.url);
+      if (cached.bytes) bytesByUrl[cached.url] = cached.bytes;
+      continue;
+    }
+
+    try {
+      const uploaded = await uploadPhotoFromUrl(fetchUrl, settings, onStatus);
+      urlCache.set(fetchUrl, { url: uploaded.url, bytes: uploaded.bytes || 0 });
+      if (!outUrls.includes(uploaded.url)) outUrls.push(uploaded.url);
+      if (uploaded.bytes) {
+        bytesByUrl[uploaded.url] = uploaded.bytes;
+        addedBytes += uploaded.bytes;
+      }
+      syncedCount += 1;
+    } catch {
+      failedCount += 1;
+      if (!outUrls.includes(u)) outUrls.push(u);
+    }
+  }
+
+  return {
+    photos: outUrls,
+    photoUrl: outUrls[0] || "",
+    bytesByUrl,
+    syncedCount,
+    failedCount,
+    addedBytes
+  };
+}
+
+export function computeCloudinaryUsageStats(watches = [], parts = [], _settings = {}) {
+  const seen = new Set();
+  const knownBytes = new Map();
+
+  const registerBytes = (mapObj) => {
+    if (!mapObj || typeof mapObj !== "object") return;
+    for (const [k, v] of Object.entries(mapObj)) {
+      const n = Number(v) || 0;
+      if (k && n > 0 && !knownBytes.has(k)) knownBytes.set(k, n);
+    }
+  };
+
+  for (const w of watches) {
+    registerBytes(w.photoBytes);
+    for (const u of getWatchPhotos(w)) seen.add(u);
+  }
+  for (const p of parts) {
+    registerBytes(p.photoBytes);
+    const u = String(p.photoUrl || "").trim();
+    if (u) seen.add(u);
+  }
+
+  let cloudinaryCount = 0;
+  let githubCount = 0;
+  let externalCount = 0;
+  let inlineCount = 0;
+  let exactTrackedCount = 0;
+  let storageBytes = 0;
+
+  for (const u of seen) {
+    if (/res\.cloudinary\.com/i.test(u)) {
+      cloudinaryCount += 1;
+      if (knownBytes.has(u)) {
+        storageBytes += knownBytes.get(u);
+        exactTrackedCount += 1;
+      } else {
+        storageBytes += EST_BYTES_PER_CLOUDINARY_ASSET;
+      }
+    } else if (isGithubPhotoUrl(u)) {
+      githubCount += 1;
+    } else if (u.startsWith("data:")) {
+      inlineCount += 1;
+    } else if (/^https?:\/\//i.test(u)) {
+      externalCount += 1;
+    }
+  }
+
+  const totalPhotos = cloudinaryCount + githubCount + externalCount + inlineCount;
+  const storageMB = Math.round((storageBytes / (1024 * 1024)) * 100) / 100;
+  const storageGB = storageBytes / (1024 * 1024 * 1024);
+  const storageCredits = storageGB;
+  const estTransformCredits = (cloudinaryCount * 2) / 1000;
+  const estTotalCredits = Math.round((storageCredits + estTransformCredits) * 100) / 100;
+  const creditLimit = CLOUDINARY_FREE_CREDITS;
+  const creditPct = Math.min(100, Math.round((estTotalCredits / creditLimit) * 1000) / 10);
+  const storagePct = Math.min(100, Math.round((storageGB / creditLimit) * 1000) / 10);
+
+  return {
+    cloudinaryCount,
+    githubCount,
+    externalCount,
+    inlineCount,
+    totalPhotos,
+    exactTrackedCount,
+    estimatedCount: cloudinaryCount - exactTrackedCount,
+    storageBytes,
+    storageMB,
+    storageGB,
+    storageCredits,
+    estTransformCredits,
+    estTotalCredits,
+    creditsRemaining: Math.max(0, Math.round((creditLimit - estTotalCredits) * 100) / 100),
+    creditLimit,
+    creditPct,
+    storagePct
   };
 }
 

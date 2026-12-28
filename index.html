@@ -63,12 +63,19 @@
           <button class="nav-tab" data-tab="analytics" type="button">
             Analytics
           </button>
+          <button class="nav-tab" data-tab="history" type="button">
+            History
+          </button>
           <button class="nav-tab" data-tab="settings" type="button">
             Import &amp; Settings
           </button>
         </nav>
 
         <div class="topbar-actions">
+          <div class="undo-redo-group" role="group" aria-label="Undo and Redo">
+            <button id="btn-undo" class="theme-toggle undo-btn" type="button" disabled title="Undo (Ctrl+Z)">↩</button>
+            <button id="btn-redo" class="theme-toggle undo-btn" type="button" disabled title="Redo (Ctrl+Y)">↪</button>
+          </div>
           <button id="btn-theme-toggle" class="theme-toggle" type="button" title="Toggle Dark / Light Mode">🌙</button>
           <button id="btn-open-bulk" class="btn btn-blue btn-sm" type="button" title="Bulk import 10-20 watches from Funbid/Buyee screenshot, PDF, or copy-paste">
             ⚡ Bulk Add Batch
@@ -206,6 +213,23 @@
           <div id="wl-grid" class="watch-grid"></div>
           <div id="wl-grid-pagination" class="pagination-bar" style="margin-top:14px; border:1px solid var(--border); border-radius:var(--radius-md);"></div>
         </div>
+
+        <!-- Floating Multi-Select Bulk Action Bar -->
+        <div id="bulk-action-bar" class="bulk-action-bar hidden no-print" role="region" aria-label="Selected watches bulk actions">
+          <div class="bulk-action-left">
+            <strong id="bulk-sel-count" class="mono">0 selected</strong>
+            <button id="btn-bulk-clear-sel" class="btn btn-ghost btn-xs" type="button" style="color:inherit; opacity:0.8;">Clear</button>
+          </div>
+          <div class="bulk-action-controls">
+            <select id="bulk-quick-status" class="filter-select" aria-label="Quick status change" style="height:30px; padding:2px 8px; font-size:12px;"></select>
+            <button id="btn-bulk-apply-status" class="btn btn-xs btn-accent" type="button">Apply Status</button>
+            <button id="btn-open-bulk-edit" class="btn btn-xs btn-blue" type="button">✎ Bulk Edit…</button>
+            <button id="btn-bulk-labels" class="btn btn-xs" type="button">🖨 Labels</button>
+            <button id="btn-bulk-fetch-details" class="btn btn-xs" type="button" title="Fetch Date, Model &amp; all seller photos from Letao/Yahoo link">🔍 Fetch Details</button>
+            <button id="btn-bulk-sync-photos" class="btn btn-xs" type="button" title="Upload external Yahoo/proxy photos to Cloudinary">☁ Sync Photos</button>
+            <button id="btn-bulk-delete" class="btn btn-xs btn-danger" type="button">🗑 Delete</button>
+          </div>
+        </div>
       </section>
 
       <!-- ==================== VIEW 2: BAND & BEZEL ==================== -->
@@ -312,7 +336,74 @@
         </div>
       </section>
 
-      <!-- ==================== VIEW 5: IMPORT & SETTINGS ==================== -->
+      <!-- ==================== VIEW 5: HISTORY (CHANGE LOG, BACKUP & RESTORE) ==================== -->
+      <section id="view-history" class="hidden">
+        <div class="analytics-grid">
+          <div class="panel-card">
+            <h3>Backup &amp; Restore (Full Snapshot <code>.json</code>)</h3>
+            <p style="font-size:12.5px; color:var(--ink-secondary); margin-top:0;">
+              Full backup includes <strong>watches</strong>, <strong>Band &amp; Bezel</strong>, <strong>settings</strong>, and recent <strong>change logs</strong>. Same format as <em>Import &amp; Settings → Full Backup (.json)</em>.
+            </p>
+            <div class="section-box" style="margin-bottom:14px;">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <button id="btn-history-export-json" class="btn btn-primary btn-sm" type="button">⬇ Export Full Backup (.json)</button>
+                <span id="backup-summary-meta" style="font-size:12px; color:var(--ink-secondary);"></span>
+              </div>
+            </div>
+
+            <div class="section-box">
+              <div style="font-weight:700; font-size:12.5px; margin-bottom:6px;">Restore from Backup (<code>.json</code>)</div>
+              <input id="restore-json-input" type="file" accept=".json,application/json" style="width:100%; margin-bottom:8px;" />
+              <div id="restore-preview-box" class="hidden" style="font-size:12px; padding:8px 10px; border-radius:6px; background:var(--surface); border:1px solid var(--border); margin-bottom:10px;"></div>
+              <div style="display:flex; flex-direction:column; gap:6px; font-size:12.5px; margin-bottom:10px;">
+                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+                  <input type="radio" name="restore-mode" value="merge" checked />
+                  <span><strong>Safe Merge (Recommended)</strong> — restores/updates items in backup without deleting newer watches.</span>
+                </label>
+                <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer;">
+                  <input type="radio" name="restore-mode" value="replace" />
+                  <span><strong>Full Replace</strong> — rolls back Firestore to match backup exactly (auto-downloads a safety backup first).</span>
+                </label>
+              </div>
+              <button id="btn-run-restore" class="btn btn-accent btn-sm" type="button" disabled>Restore Backup to Firestore</button>
+              <div id="restore-progress-wrap" class="hidden" style="margin-top:8px;">
+                <div class="progress-bar"><div id="restore-progress-fill" class="progress-fill"></div></div>
+                <div id="restore-progress-text" style="font-size:12px; color:var(--ink-secondary);"></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel-card">
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px;">
+              <h3 style="margin:0;">Change Log (Latest 500 Actions)</h3>
+              <span id="log-count-meta" style="font-size:12px; color:var(--ink-secondary); font-weight:600;"></span>
+            </div>
+            <div class="toolbar-row" style="margin-bottom:10px;">
+              <div class="search-box" style="min-width:160px;">
+                <input id="log-search" name="history_filter_query" type="text" readonly autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" placeholder="Search model, batch, status..." />
+              </div>
+              <select id="log-filter-type" class="filter-select" aria-label="Filter change logs">
+                <option value="">All Actions</option>
+                <option value="Status Change">Status Change</option>
+                <option value="Inline Edit">Inline Edit</option>
+                <option value="Bulk Edit">Bulk Edit</option>
+                <option value="Bulk Import">Bulk Import</option>
+                <option value="Watch Add/Edit">Watch Add / Edit</option>
+                <option value="Watch Delete">Watch Delete</option>
+                <option value="Photo Sync">Photo Sync</option>
+                <option value="Batch Ship Split">Batch Ship Split</option>
+                <option value="Undo / Redo">Undo / Redo</option>
+                <option value="Restore">Restore</option>
+                <option value="Cleanup">Cleanup</option>
+                <option value="Settings">Settings</option>
+              </select>
+            </div>
+            <div id="log-list" class="changelog-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 6: IMPORT & SETTINGS ==================== -->
       <section id="view-settings" class="hidden">
         <div class="analytics-grid">
           <!-- Column 1: Sheet Migration + Column C Cell Notes Recovery + Exports -->
@@ -368,7 +459,7 @@
             </div>
           </div>
 
-          <!-- Column 2: Cloudinary + AI Bulk OCR Config -->
+          <!-- Column 2: Cloudinary + Usage + AI OCR + Letao/Yahoo Fetcher -->
           <div class="panel-card">
             <h3>4. Cloudinary Photo Upload (Option 2 — Free, No Card)</h3>
             <p style="font-size:12.5px; color:var(--ink-secondary); margin-top:0;">
@@ -393,6 +484,23 @@
               <span id="cloudinary-status-pill" class="chip chip-neutral">Not configured (using local WebP fallback)</span>
             </div>
 
+            <!-- Dynamic Cloudinary Usage Meter -->
+            <div id="cloudinary-usage-box" class="usage-dashboard"></div>
+
+            <!-- Photo Sync & Cleanup Tools -->
+            <div class="section-box" style="margin-top:12px;">
+              <div style="font-weight:700; font-size:12px; margin-bottom:6px;">Photo Sync &amp; Batch Cleanup</div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+                <button id="btn-sync-ext-photos" class="btn btn-blue btn-xs" type="button">☁ Sync External Photos to Cloudinary</button>
+                <button id="btn-clean-dup-models" class="btn btn-xs" type="button">🧹 Clear Duplicated Auction IDs in Blank Models</button>
+              </div>
+              <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ink-secondary); cursor:pointer;">
+                <input id="chk-sync-github-photos" type="checkbox" />
+                <span>Also migrate 594 GitHub <code>photos/</code> WebPs to Cloudinary (optional — kept on GitHub Pages by default)</span>
+              </label>
+              <div id="photo-sync-status" style="margin-top:6px; font-size:12px; font-weight:600; color:var(--brand-blue);"></div>
+            </div>
+
             <hr style="border:none; border-top:1px solid var(--border); margin:18px 0;" />
 
             <h3>5. AI Bulk Screenshot / PDF Importer (Gemini Vision)</h3>
@@ -405,6 +513,40 @@
               <input id="set-gemini-key" type="password" placeholder="AIza... (optional, free tier available)" />
             </div>
             <button id="btn-save-gemini" class="btn btn-sm" type="button">Save Local AI Key</button>
+
+            <hr style="border:none; border-top:1px solid var(--border); margin:18px 0;" />
+
+            <h3>6. Letao / Yahoo Auto-Fetcher (Date + Model + All Seller Photos)</h3>
+            <p style="font-size:12.5px; color:var(--ink-secondary); margin-top:0;">
+              Fetches the actual <strong>Purchase Date (<code>結束時間</code>)</strong>, <strong>Model No.</strong> from title, and <strong>all photos uploaded by the seller</strong> (1, 3, 6, 7+ — variable count).
+            </p>
+            <div class="section-box" style="margin-bottom:10px;">
+              <div style="font-weight:700; font-size:12px; margin-bottom:4px;">Option 6B — Free Google Apps Script Web App (Automatic)</div>
+              <div class="field" style="margin-bottom:8px;">
+                <label for="set-fetcher-url">Apps Script Web App URL</label>
+                <input id="set-fetcher-url" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+              </div>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px;">
+                <button id="btn-save-fetcher" class="btn btn-primary btn-xs" type="button">Save Fetcher URL</button>
+                <span id="fetcher-status-pill" class="chip chip-neutral">Not configured</span>
+              </div>
+              <div style="font-size:11.5px; color:var(--ink-secondary); margin-bottom:4px;">
+                Setup: <strong>script.google.com</strong> → New Project → paste below → <strong>Deploy → New deployment → Web app</strong> (Execute as: <em>Me</em>, Who has access: <em>Anyone</em>):
+              </div>
+              <div class="code-snippet" id="fetcher-script-code" style="max-height:140px; overflow:auto;"></div>
+              <button id="btn-copy-fetcher-script" class="btn btn-xs" type="button">📋 Copy Fetcher Script</button>
+            </div>
+
+            <div class="section-box">
+              <div style="font-weight:700; font-size:12px; margin-bottom:4px;">Option 6A — 1-Click Browser Bookmarklet (Logged-in Letao Fallback)</div>
+              <div style="font-size:11.5px; color:var(--ink-secondary); margin-bottom:8px;">
+                Drag this button to your bookmarks bar. On any Letao or Yahoo Auctions item page, click it to copy <strong>Date + Title + All Seller Photos</strong>, then press <strong>Ctrl+V</strong> in Bulk Import, Watch Edit, or Gallery Lightbox:
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <a id="bookmarklet-link" class="btn btn-blue btn-xs" href="#">📎 Grab Letao/Yahoo Watch</a>
+                <button id="btn-copy-bookmarklet" class="btn btn-xs" type="button">Copy Bookmarklet Code</button>
+              </div>
+            </div>
           </div>
         </div>
       </section>
@@ -416,6 +558,7 @@
       <button class="mobile-nav-btn" data-tab="parts" type="button">B&amp;B</button>
       <button class="mobile-nav-btn" data-tab="labels" type="button">Labels</button>
       <button class="mobile-nav-btn" data-tab="analytics" type="button">Stats</button>
+      <button class="mobile-nav-btn" data-tab="history" type="button">History</button>
       <button class="mobile-nav-btn" data-tab="settings" type="button">Setup</button>
     </nav>
   </div>
@@ -480,11 +623,12 @@
             </span>
             <span id="bk-status-msg" style="font-weight:700; text-transform:none;"></span>
           </div>
-          <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
             <label class="btn btn-accent btn-sm" style="cursor:pointer;">
               📄 Upload Funbid / Buyee Screenshot or PDF
               <input id="bk-file-input" type="file" accept="image/*,.pdf,application/pdf" class="hidden" />
             </label>
+            <button id="btn-bk-fetch-all" class="btn btn-blue btn-sm" type="button" title="Fetch Purchase Date (結束時間), Model No., and all seller photos via Apps Script Fetcher">🔍 Fetch Date, Model &amp; Photos</button>
             <button id="btn-bk-add-row" class="btn btn-sm" type="button">+ Add Manual Row</button>
             <button id="btn-bk-clear" class="btn btn-ghost btn-sm" type="button">Clear Staging Rows</button>
             <label class="bk-toggle-inline" title="Auto-divide Local Shipping &amp; Fee equally and Discount proportionally by Paid HK$ when multiple Funbid rows share the same HK# order">
@@ -492,8 +636,14 @@
               <span>Auto-split shared Funbid orders (same HK#)</span>
             </label>
           </div>
+          <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
+            <label class="bk-toggle-inline" style="margin-left:0;" title="Automatically upload external Yahoo/Funbid photo URLs to Cloudinary (upgraded to full-res) when saving">
+              <input id="bk-auto-cloudinary" type="checkbox" checked />
+              <span>Auto-sync photos to Cloudinary on Save (prevents Yahoo 120-day expiry)</span>
+            </label>
+          </div>
           <div id="bk-paste-zone" contenteditable="true" style="min-height:50px; max-height:84px; overflow:auto; background:var(--surface); border:1.5px dashed var(--brand-blue); border-radius:7px; padding:8px 12px; font-size:12.5px; color:var(--ink-secondary); outline:none;">
-            👉 Or click here and press <strong>Ctrl+V</strong> after copying your Funbid parcel table directly from the website (preserves thumbnails, item IDs like q1245534401 + item links, weights, HKD + JPY prices, fees, taxes &amp; discounts automatically!).
+            👉 Or click here and press <strong>Ctrl+V</strong> after copying your Funbid parcel table directly from the website (preserves thumbnails, item IDs like q1245534401 + item links, weights, HKD + JPY prices, fees, taxes &amp; discounts automatically!). Also accepts <strong>Option 6A Bookmarklet</strong> paste!
           </div>
         </div>
 
@@ -505,8 +655,9 @@
                 <tr>
                   <th>#</th>
                   <th>Img</th>
-                  <th style="min-width:130px;">Model No. *</th>
+                  <th style="min-width:128px;">Model No.</th>
                   <th style="min-width:110px;">Order / Auction ID</th>
+                  <th style="min-width:118px;">Date</th>
                   <th>Wt(kg)</th>
                   <th>JP Price (¥)</th>
                   <th>Paid HK$</th>
@@ -517,12 +668,12 @@
                   <th>Intl ($)</th>
                   <th>Disc ($)</th>
                   <th class="col-num">Total HK$</th>
-                  <th style="min-width:130px;">Remarks / Label</th>
+                  <th style="min-width:125px;">Remarks / Label</th>
                   <th style="width:58px;"></th>
                 </tr>
               </thead>
               <tbody id="bk-tbody">
-                <tr><td colspan="16" style="text-align:center; padding:24px; color:var(--ink-muted);">Paste a Funbid table or upload a screenshot/PDF above to preview all rows here.</td></tr>
+                <tr><td colspan="17" style="text-align:center; padding:24px; color:var(--ink-muted);">Paste a Funbid table or upload a screenshot/PDF above to preview all rows here.</td></tr>
               </tbody>
             </table>
           </div>
@@ -533,6 +684,89 @@
         <div style="display:flex; gap:8px;">
           <button class="btn" data-close-modal="bulk-modal" type="button">Cancel</button>
           <button id="btn-bk-commit" class="btn btn-profit" type="button">Save All Watches to Batch</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: MULTI-SELECT BULK EDIT ==================== -->
+  <div id="bulk-edit-modal" class="modal-backdrop hidden">
+    <div class="modal-panel">
+      <div class="modal-header">
+        <h2>✎ Bulk Edit Selected Watches</h2>
+        <button class="btn btn-ghost btn-sm" data-close-modal="bulk-edit-modal" type="button">✕</button>
+      </div>
+      <form id="bulk-edit-form" class="modal-body" style="gap:10px;">
+        <div id="be-summary" style="font-size:12.5px; color:var(--ink-secondary); font-weight:600;"></div>
+
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-status" type="checkbox" /> Status</label>
+          <select id="be-status"></select>
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-batch" type="checkbox" /> Batch ID #</label>
+          <input id="be-batch" type="text" placeholder="e.g. 90" list="datalist-batches" />
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-date" type="checkbox" /> Purchase Date</label>
+          <input id="be-date" type="date" />
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-proxy" type="checkbox" /> Proxy / Platform</label>
+          <select id="be-proxy"></select>
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-location" type="checkbox" /> Location</label>
+          <input id="be-location" type="text" placeholder="e.g. Cabinet, Box A (blank clears)" />
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-grade" type="checkbox" /> Item Grade</label>
+          <select id="be-grade">
+            <option value="Pre-Owned">Pre-Owned</option>
+            <option value="Brand New">Brand New</option>
+          </select>
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-conds" type="checkbox" /> Condition Chips</label>
+          <div style="display:flex; flex-direction:column; gap:7px;">
+            <select id="be-cond-mode" style="max-width:240px;">
+              <option value="add">Add selected chips</option>
+              <option value="remove">Remove selected chips</option>
+              <option value="replace">Replace all chips with selected</option>
+            </select>
+            <div id="be-cond-picker" class="chips-wrap"></div>
+          </div>
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-color" type="checkbox" /> Colorway &amp; Mod</label>
+          <div style="display:flex; flex-direction:column; gap:7px;">
+            <div id="be-color-picker" class="color-swatch-grid"></div>
+            <input id="be-mod-note" type="text" placeholder="Mod note (optional, leave blank to keep existing)" />
+          </div>
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-intl" type="checkbox" /> Intl Ship Split</label>
+          <div class="form-grid" style="gap:8px;">
+            <input id="be-intl-total" type="number" step="0.01" placeholder="Total HK$ across selected" />
+            <select id="be-intl-mode">
+              <option value="equal">Split Equally</option>
+              <option value="weight">Split by Weight (g)</option>
+            </select>
+          </div>
+        </div>
+        <div class="be-field-row">
+          <label class="be-check-label"><input id="be-chk-sales" type="checkbox" /> Sold Date / Channel</label>
+          <div class="form-grid" style="gap:8px;">
+            <input id="be-sold-date" type="date" />
+            <select id="be-sales-channel"></select>
+          </div>
+        </div>
+      </form>
+      <div class="modal-footer">
+        <span style="font-size:11.5px; color:var(--ink-muted);">Only checked rows above will be updated (full Undo via Ctrl+Z).</span>
+        <div style="display:flex; gap:8px;">
+          <button class="btn" data-close-modal="bulk-edit-modal" type="button">Cancel</button>
+          <button id="btn-be-submit" class="btn btn-primary" type="submit" form="bulk-edit-form">Apply to Selected Watches</button>
         </div>
       </div>
     </div>
@@ -567,25 +801,28 @@
           </div>
         </div>
 
-        <!-- Photo Upload -->
+        <!-- Photo Upload (Single or Multi-Photo Gallery) -->
         <div class="section-box">
-          <div class="section-box-title">Watch Photo (Cloudinary / Camera / URL)</div>
+          <div class="section-box-title">Watch Photos (1..N Gallery · Cloudinary / Camera / Paste / URL)</div>
           <div class="photo-upload-row">
             <div class="photo-preview-box">
               <img id="wf-photo-preview" alt="Preview" class="hidden" />
               <span id="wf-photo-placeholder" style="font-size:11px; color:var(--ink-muted);">No Photo</span>
             </div>
             <div style="flex:1; display:flex; flex-direction:column; gap:7px;">
-              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
                 <label class="btn btn-sm" style="cursor:pointer;">
-                  Upload / Take Photo
-                  <input id="wf-photo-file" type="file" accept="image/*" class="hidden" />
+                  Upload / Take Photo(s)
+                  <input id="wf-photo-file" type="file" accept="image/*" multiple class="hidden" />
                 </label>
+                <button id="btn-wf-fetch-link" class="btn btn-blue btn-xs" type="button" title="Fetch Date, Model &amp; all seller photos from listing URL">🔍 Fetch All from Link</button>
+                <button id="btn-wf-paste-photos" class="btn btn-xs" type="button" title="Paste photos or Option 6A Bookmarklet JSON">📋 Paste Photos</button>
                 <span id="wf-upload-status" style="font-size:12px; color:var(--ink-secondary);"></span>
               </div>
-              <input id="wf-photo-url" type="text" placeholder="Or paste direct image URL (https://... or ./photos/...)" />
+              <input id="wf-photo-url" type="text" placeholder="Or paste image URL (https://... or ./photos/...) — press Enter to add to gallery" />
             </div>
           </div>
+          <div id="wf-photos-strip" class="wf-photos-strip"></div>
         </div>
 
         <!-- Identity & Source -->
@@ -595,8 +832,8 @@
             <input id="wf-batch" type="text" placeholder="e.g. 89" list="datalist-batches" />
           </div>
           <div class="field">
-            <label for="wf-model">Model Number *</label>
-            <input id="wf-model" type="text" required placeholder="e.g. DW-6300-1A" list="datalist-models" />
+            <label for="wf-model">Model Number (optional)</label>
+            <input id="wf-model" type="text" placeholder="e.g. DW-6300-1A" list="datalist-models" />
           </div>
           <div class="field">
             <label for="wf-order-id">Order / Auction ID</label>
@@ -1069,13 +1306,30 @@
   <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
     <div class="lightbox-content">
       <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close">×</button>
-      <img id="lightbox-img" alt="Enlarged watch photo" src="" />
+      <div class="lightbox-stage">
+        <button id="lightbox-prev" class="lightbox-nav prev hidden" type="button" aria-label="Previous photo">‹</button>
+        <img id="lightbox-img" alt="Enlarged watch photo" src="" />
+        <button id="lightbox-next" class="lightbox-nav next hidden" type="button" aria-label="Next photo">›</button>
+      </div>
+      <div id="lightbox-thumbs" class="lightbox-thumbs hidden"></div>
       <div class="lightbox-meta">
         <div>
           <strong id="lightbox-title" class="mono"></strong>
+          <span id="lightbox-counter" class="lightbox-counter hidden"></span>
           <span id="lightbox-sub" style="color:var(--ink-secondary); font-size:12.5px; margin-left:8px;"></span>
         </div>
         <a id="lightbox-open-raw" class="btn btn-xs" href="#" target="_blank" rel="noopener">Open Full Image ↗</a>
+      </div>
+      <div id="lightbox-gallery-actions" class="lightbox-gallery-actions hidden">
+        <button id="lightbox-set-cover" class="btn btn-xs btn-accent" type="button">★ Set as Cover</button>
+        <label class="btn btn-xs" style="cursor:pointer;">
+          + Add / Upload Photo(s)
+          <input id="lightbox-add-file" type="file" accept="image/*" multiple class="hidden" />
+        </label>
+        <button id="lightbox-paste-btn" class="btn btn-xs" type="button" title="Paste photos or Option 6A Bookmarklet JSON">📋 Paste Photos</button>
+        <button id="lightbox-fetch-photos" class="btn btn-xs btn-blue" type="button">🔍 Fetch All from Link</button>
+        <button id="lightbox-del-photo" class="btn btn-xs btn-danger" type="button" style="margin-left:auto;">Remove Photo</button>
+        <span id="lightbox-status" style="font-size:11.5px; color:var(--ink-secondary); width:100%;"></span>
       </div>
     </div>
   </div>

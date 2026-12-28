@@ -35,7 +35,18 @@ import {
   parseBatchSortKey
 } from "./constants.js";
 
-import { uploadWatchPhoto, isCloudinaryConfigured, getPhotoUrl } from "./cloudinary.js";
+import {
+  uploadWatchPhoto,
+  uploadPhotoFromUrl,
+  syncPhotosListToCloudinary,
+  isCloudinaryConfigured,
+  getPhotoUrl,
+  getWatchPhotos,
+  isExternalPhotoUrl,
+  isGithubPhotoUrl,
+  upgradeYahooPhotoUrl,
+  computeCloudinaryUsageStats
+} from "./cloudinary.js";
 import {
   parseOrderText,
   runBrowserOCR,
@@ -47,6 +58,24 @@ import {
   applyFunbidSharedOrderSplits
 } from "./ocr.js";
 import {
+  APPS_SCRIPT_FETCHER_CODE,
+  extractModelFromTitle,
+  parseLetaoEndDate,
+  fetchListingDetails,
+  extractPhotosFromClipboard,
+  buildBookmarkletHref
+} from "./fetcher.js";
+import {
+  createUndoRedoManager,
+  buildDiffSummary,
+  applyDocSnapshots,
+  loadChangeLogs,
+  recordChangeLog,
+  buildFullBackupPayload,
+  validateBackupPayload,
+  restoreBackupToFirestore
+} from "./history.js";
+import {
   importWatchListZip,
   importCellNotesFromXlsx,
   importCellNotesFromJson,
@@ -54,6 +83,9 @@ import {
   exportToJSON
 } from "./importer.js";
 import { renderA4PagesHTML } from "./labels.js";
+
+const fsApi = { db, collection, doc, getDocs, setDoc, deleteDoc, writeBatch };
+const undoManager = createUndoRedoManager(40);
 
 // ==================== STATE ====================
 const state = {
@@ -65,10 +97,12 @@ const state = {
   collapsedBatches: new Set(),
   watches: [],
   parts: [],
+  changeLogs: [],
   settings: {
     cloudinaryCloudName: "",
     cloudinaryUploadPreset: "",
-    cloudinaryFolder: "watch-list"
+    cloudinaryFolder: "watch-list",
+    listingFetcherUrl: ""
   },
   filters: {
     search: "",
@@ -87,10 +121,22 @@ const state = {
     status: "",
     proxy: ""
   },
+  logFilters: {
+    type: "",
+    search: ""
+  },
+  selectedWatchIds: new Set(),
+  lastCheckedWatchId: null,
+  beSelectedConditions: new Set(),
+  beSelectedColor: "",
+  pendingRestorePayload: null,
   labelQueue: [],
   selectedConditions: new Set(),
   selectedCustomColor: "",
   watchFormDirty: false,
+  watchModalPhotos: [],
+  watchModalPhotoBytes: {},
+  lightboxState: { watchId: null, photos: [], index: 0, title: "", sub: "" },
   popoverWatchId: null,
   popoverConditions: new Set(),
   notePopoverWatchId: null,
@@ -158,7 +204,7 @@ function fmtShortMoney(val, currency = "HKD") {
 }
 
 function clearAutofilledSearchInputs() {
-  ["wl-search", "parts-search"].forEach((id) => {
+  ["wl-search", "parts-search", "log-search"].forEach((id) => {
     const el = $(id);
     if (el && document.activeElement !== el) {
       el.value = "";
@@ -192,38 +238,45 @@ function toggleTheme() {
 function initStaticControls() {
   const filterStatus = $("wl-filter-status");
   const wfStatus = $("wf-status");
+  const bulkQuickStatus = $("bulk-quick-status");
+  const beStatus = $("be-status");
   LIFECYCLE_STATUSES.forEach((s) => {
     filterStatus.insertAdjacentHTML("beforeend", `<option value="${escHtml(s.value)}">${escHtml(s.label)}</option>`);
     wfStatus.insertAdjacentHTML("beforeend", `<option value="${escHtml(s.value)}">${escHtml(s.label)}</option>`);
+    bulkQuickStatus.insertAdjacentHTML("beforeend", `<option value="${escHtml(s.value)}">${escHtml(s.label)}</option>`);
+    beStatus.insertAdjacentHTML("beforeend", `<option value="${escHtml(s.value)}">${escHtml(s.label)}</option>`);
   });
+  bulkQuickStatus.value = "In Stock";
 
   const filterCond = $("wl-filter-condition");
   const picker = $("wf-condition-picker");
   const popList = $("chip-popover-list");
+  const beCondPicker = $("be-cond-picker");
   ALL_CONDITION_TAGS.forEach(({ tag, color }) => {
     filterCond.insertAdjacentHTML("beforeend", `<option value="${escHtml(tag)}">${escHtml(tag)}</option>`);
     const btnHtml = `<button type="button" class="chip chip-${color} chip-toggle" data-cond-tag="${escHtml(tag)}">${escHtml(tag)}</button>`;
     picker.insertAdjacentHTML("beforeend", btnHtml);
     popList.insertAdjacentHTML("beforeend", btnHtml);
+    beCondPicker.insertAdjacentHTML("beforeend", btnHtml);
   });
 
   // Custom Colorway Swatch Picker & Filter
   const colorPicker = $("wf-color-picker");
+  const beColorPicker = $("be-color-picker");
   const colorFilter = $("wl-filter-color");
   CUSTOM_COLOR_PRESETS.forEach((p) => {
-    colorPicker.insertAdjacentHTML(
-      "beforeend",
-      `<button type="button" class="color-swatch-btn" data-color-hex="${escHtml(p.hex)}">
-        ${p.hex ? `<span class="color-dot" style="background:${escHtml(p.hex)};"></span>` : ""}
-        <span>${escHtml(p.label)}</span>
-      </button>`
-    );
+    const swatchHtml = `<button type="button" class="color-swatch-btn" data-color-hex="${escHtml(p.hex)}">
+      ${p.hex ? `<span class="color-dot" style="background:${escHtml(p.hex)};"></span>` : ""}
+      <span>${escHtml(p.label)}</span>
+    </button>`;
+    colorPicker.insertAdjacentHTML("beforeend", swatchHtml);
+    beColorPicker.insertAdjacentHTML("beforeend", swatchHtml);
     if (p.hex) {
       colorFilter.insertAdjacentHTML("beforeend", `<option value="${escHtml(p.hex)}">${escHtml(p.label)}</option>`);
     }
   });
 
-  [$("wf-proxy"), $("pf-proxy"), $("bk-proxy")].forEach((sel) => {
+  [$("wf-proxy"), $("pf-proxy"), $("bk-proxy"), $("be-proxy")].forEach((sel) => {
     sel.innerHTML = `<option value="">— Select —</option>`;
     PROXY_SERVICES.forEach((p) => {
       sel.insertAdjacentHTML("beforeend", `<option value="${escHtml(p.name)}">${escHtml(p.name)}</option>`);
@@ -231,12 +284,16 @@ function initStaticControls() {
   });
   $("bk-proxy").value = "Funbid (Yahoo)";
 
-  [$("wf-sales-channel"), $("sf-channel")].forEach((sel) => {
+  [$("wf-sales-channel"), $("sf-channel"), $("be-sales-channel")].forEach((sel) => {
     sel.innerHTML = `<option value="">— Select —</option>`;
     SALES_CHANNELS.forEach((c) => {
       sel.insertAdjacentHTML("beforeend", `<option value="${escHtml(c)}">${escHtml(c)}</option>`);
     });
   });
+
+  // Populate Option 6B Apps Script Fetcher & Option 6A Bookmarklet
+  $("fetcher-script-code").textContent = APPS_SCRIPT_FETCHER_CODE;
+  $("bookmarklet-link").setAttribute("href", buildBookmarkletHref());
 
   // Sync columns density button state
   $("btn-cols-compact").classList.toggle("active", state.columnsMode === "compact");
@@ -244,6 +301,7 @@ function initStaticControls() {
 
   const savedGemini = localStorage.getItem("wl_gemini_api_key") || "";
   if (savedGemini) $("set-gemini-key").value = savedGemini;
+  syncUndoRedoButtons();
 }
 
 // ==================== AUTH FLOW ====================
@@ -301,16 +359,24 @@ onAuthStateChanged(auth, async (user) => {
 // ==================== FIRESTORE LOAD ====================
 async function loadAllData() {
   try {
-    const [watchSnap, partSnap, setSnap] = await Promise.all([
+    const [watchSnap, partSnap, setSnap, logs] = await Promise.all([
       getDocs(collection(db, "watches")),
       getDocs(collection(db, "parts")),
-      getDoc(doc(db, "settings", "app"))
+      getDoc(doc(db, "settings", "app")),
+      loadChangeLogs(fsApi, 500).catch(() => [])
     ]);
 
     state.watches = watchSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     state.parts = partSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    state.changeLogs = Array.isArray(logs) ? logs : [];
     if (setSnap.exists()) {
       state.settings = { ...state.settings, ...setSnap.data() };
+    }
+
+    // Prune stale selections if IDs no longer exist
+    const validIds = new Set(state.watches.map((w) => w.id));
+    for (const id of [...state.selectedWatchIds]) {
+      if (!validIds.has(id)) state.selectedWatchIds.delete(id);
     }
 
     clearAutofilledSearchInputs();
@@ -327,6 +393,7 @@ function syncSettingsUI() {
   $("set-cloud-name").value = state.settings.cloudinaryCloudName || "";
   $("set-upload-preset").value = state.settings.cloudinaryUploadPreset || "";
   $("set-cloud-folder").value = state.settings.cloudinaryFolder || "watch-list";
+  $("set-fetcher-url").value = state.settings.listingFetcherUrl || "";
 
   const pill = $("cloudinary-status-pill");
   if (isCloudinaryConfigured(state.settings)) {
@@ -335,6 +402,297 @@ function syncSettingsUI() {
   } else {
     pill.className = "chip chip-neutral";
     pill.textContent = "Not configured (using local WebP fallback)";
+  }
+
+  const fPill = $("fetcher-status-pill");
+  if (state.settings.listingFetcherUrl) {
+    fPill.className = "chip chip-green";
+    fPill.textContent = "Configured (Option 6B Active)";
+  } else {
+    fPill.className = "chip chip-neutral";
+    fPill.textContent = "Not configured";
+  }
+
+  renderCloudinaryUsageUI();
+}
+
+function renderCloudinaryUsageUI() {
+  const box = $("cloudinary-usage-box");
+  if (!box) return;
+  const stats = computeCloudinaryUsageStats(state.watches, state.parts, state.settings);
+  const creditBarCls = stats.creditPct >= 85 ? "high" : stats.creditPct >= 60 ? "warn" : "";
+  const storageBarCls = stats.storagePct >= 85 ? "high" : stats.storagePct >= 60 ? "warn" : "";
+  const denom = Math.max(1, stats.totalPhotos);
+  const cloudW = (stats.cloudinaryCount / denom) * 100;
+  const ghW = (stats.githubCount / denom) * 100;
+  const extW = (stats.externalCount / denom) * 100;
+  const inlW = (stats.inlineCount / denom) * 100;
+
+  box.innerHTML = `
+    <div class="usage-header">
+      <strong style="font-size:12.5px;">Cloudinary Free Tier Usage (Dynamic Estimate)</strong>
+      <a href="https://console.cloudinary.com/app/settings/billing" target="_blank" rel="noopener" style="font-size:11.5px; font-weight:600;">Exact Billing Console ↗</a>
+    </div>
+    <div class="usage-meter">
+      <div class="usage-meter-top">
+        <span>Est. Monthly Credits</span>
+        <span class="mono"><strong>${stats.estTotalCredits.toFixed(2)}</strong> / ${stats.creditLimit} (${stats.creditsRemaining.toFixed(2)} left · ${stats.creditPct}%)</span>
+      </div>
+      <div class="usage-bar-track"><div class="usage-bar-fill ${creditBarCls}" style="width:${Math.max(stats.estTotalCredits > 0 ? 1.5 : 0, stats.creditPct)}%"></div></div>
+    </div>
+    <div class="usage-meter">
+      <div class="usage-meter-top">
+        <span>Est. Cloudinary Storage</span>
+        <span class="mono"><strong>${stats.storageMB.toFixed(2)} MB</strong> / 25 GB (${stats.cloudinaryCount} asset${stats.cloudinaryCount === 1 ? "" : "s"}${stats.estimatedCount > 0 ? ` · ${stats.estimatedCount} est.` : ""})</span>
+      </div>
+      <div class="usage-bar-track"><div class="usage-bar-fill ${storageBarCls}" style="width:${Math.max(stats.storageMB > 0 ? 1 : 0, stats.storagePct)}%"></div></div>
+    </div>
+    <div style="font-size:11.5px; font-weight:700; color:var(--ink-secondary); margin-top:8px;">Photo Host Breakdown (${stats.totalPhotos} unique photos)</div>
+    <div class="usage-host-strip" title="Cloudinary / GitHub WebP / External Proxy / Inline">
+      <div class="usage-seg-cloud" style="width:${cloudW}%"></div>
+      <div class="usage-seg-gh" style="width:${ghW}%"></div>
+      <div class="usage-seg-ext" style="width:${extW}%"></div>
+      <div class="usage-seg-inline" style="width:${inlW}%"></div>
+    </div>
+    <div class="usage-legend">
+      <span><span class="usage-dot" style="background:#2563eb;"></span>Cloudinary: <strong>${stats.cloudinaryCount}</strong></span>
+      <span><span class="usage-dot" style="background:#16a34a;"></span>GitHub WebP: <strong>${stats.githubCount}</strong></span>
+      <span><span class="usage-dot" style="background:#d97706;"></span>External Proxy: <strong>${stats.externalCount}</strong></span>
+      ${stats.inlineCount ? `<span><span class="usage-dot" style="background:#7c3aed;"></span>Inline: <strong>${stats.inlineCount}</strong></span>` : ""}
+    </div>
+    <div style="font-size:10.5px; color:var(--ink-muted); margin-top:6px;">
+      Client-side estimate from your stored asset sizes (~130 KB fallback for older assets) + ~2 transforms/photo. Browser apps cannot hold your API Secret, so check the Billing Console link above for exact server-side totals.
+    </div>
+  `;
+}
+
+// ==================== CLEAN NOTES + TRACKED MUTATION / UNDO / REDO ====================
+function cloneDoc(obj) {
+  if (!obj) return null;
+  return JSON.parse(JSON.stringify(obj));
+}
+
+function getCleanNoteBody(w) {
+  const explicit = String(w?.labelNotes || "").trim();
+  const oid = String(w?.orderId || "").trim();
+  if (explicit) {
+    if (oid && explicit.toLowerCase() === oid.toLowerCase()) return "";
+    return explicit;
+  }
+  const rawCell = String(w?.cellNote || "").trim();
+  if (!rawCell) return "";
+  if (oid && rawCell.toLowerCase() === oid.toLowerCase()) return "";
+  const lines = rawCell.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (oid && lines[0] && lines[0].toLowerCase() === oid.toLowerCase()) {
+    return lines.slice(1).join("\n");
+  }
+  return rawCell;
+}
+
+function syncUndoRedoButtons() {
+  const btnUndo = $("btn-undo");
+  const btnRedo = $("btn-redo");
+  if (!btnUndo || !btnRedo) return;
+  const u = undoManager.peekUndo();
+  const r = undoManager.peekRedo();
+  btnUndo.disabled = !u;
+  btnRedo.disabled = !r;
+  btnUndo.title = u ? `Undo: ${u.label} (Ctrl+Z)` : "Undo (Ctrl+Z)";
+  btnRedo.title = r ? `Redo: ${r.label} (Ctrl+Y)` : "Redo (Ctrl+Y)";
+}
+
+function applySnapshotsToLocalState(snapshots) {
+  let watchesDirty = false;
+  let partsDirty = false;
+  let settingsDirty = false;
+
+  for (const s of snapshots || []) {
+    if (s.col === "watches") {
+      watchesDirty = true;
+      const idx = state.watches.findIndex((w) => w.id === s.id);
+      if (s.data === null) {
+        if (idx >= 0) state.watches.splice(idx, 1);
+        state.selectedWatchIds.delete(s.id);
+        state.labelQueue = state.labelQueue.filter((id) => id !== s.id);
+      } else if (idx >= 0) {
+        state.watches[idx] = cloneDoc(s.data);
+      } else {
+        state.watches.push(cloneDoc(s.data));
+      }
+    } else if (s.col === "parts") {
+      partsDirty = true;
+      const idx = state.parts.findIndex((p) => p.id === s.id);
+      if (s.data === null) {
+        if (idx >= 0) state.parts.splice(idx, 1);
+      } else if (idx >= 0) {
+        state.parts[idx] = cloneDoc(s.data);
+      } else {
+        state.parts.push(cloneDoc(s.data));
+      }
+    } else if (s.col === "settings") {
+      settingsDirty = true;
+      state.settings = { ...state.settings, ...(s.data || {}) };
+    }
+  }
+
+  if (settingsDirty) syncSettingsUI();
+  if (watchesDirty || partsDirty) {
+    refreshDynamicFilterOptions();
+    renderAll();
+  }
+}
+
+async function commitTrackedChange({
+  actionType = "Edit",
+  summary = "Updated records",
+  watchChanges = [],
+  partChanges = [],
+  settingsChange = null,
+  customDiffs = null,
+  skipUndo = false
+}) {
+  const beforeDocs = [];
+  const afterDocs = [];
+
+  for (const ch of watchChanges) {
+    beforeDocs.push({ col: "watches", id: ch.id, data: ch.before ? cloneDoc(ch.before) : null });
+    afterDocs.push({ col: "watches", id: ch.id, data: ch.after ? cloneDoc(ch.after) : null });
+  }
+  for (const ch of partChanges) {
+    beforeDocs.push({ col: "parts", id: ch.id, data: ch.before ? cloneDoc(ch.before) : null });
+    afterDocs.push({ col: "parts", id: ch.id, data: ch.after ? cloneDoc(ch.after) : null });
+  }
+  if (settingsChange) {
+    beforeDocs.push({ col: "settings", id: "app", data: cloneDoc(settingsChange.before) });
+    afterDocs.push({ col: "settings", id: "app", data: cloneDoc(settingsChange.after) });
+  }
+
+  if (!afterDocs.length) return;
+
+  await applyDocSnapshots(fsApi, afterDocs);
+  applySnapshotsToLocalState(afterDocs);
+
+  let diffs = customDiffs;
+  if (!diffs) {
+    diffs = [];
+    if (afterDocs.length === 1) {
+      diffs = buildDiffSummary(beforeDocs[0].data, afterDocs[0].data);
+    } else if (afterDocs.length <= 5) {
+      afterDocs.forEach((ad, i) => {
+        const d = buildDiffSummary(beforeDocs[i].data, ad.data);
+        if (d.length) diffs.push(...d.slice(0, 2));
+      });
+    } else {
+      diffs = [{ field: "_bulk", label: "Affected", before: "—", after: `${afterDocs.length} record(s)` }];
+    }
+  }
+
+  if (!skipUndo) {
+    undoManager.push({ label: summary, actionType, beforeDocs, afterDocs });
+    syncUndoRedoButtons();
+  }
+
+  try {
+    const entry = await recordChangeLog(
+      fsApi,
+      { actionType, summary, diffs, beforeDocs, afterDocs, targetCount: afterDocs.length },
+      state.changeLogs
+    );
+    state.changeLogs.unshift(entry);
+    if (state.changeLogs.length > 500) state.changeLogs.length = 500;
+    if (state.activeTab === "history") renderHistoryView();
+  } catch (err) {
+    console.warn("Change log write skipped:", err);
+  }
+}
+
+async function performUndo() {
+  const entry = undoManager.popUndo();
+  if (!entry) return;
+  syncUndoRedoButtons();
+  try {
+    await applyDocSnapshots(fsApi, entry.beforeDocs);
+    applySnapshotsToLocalState(entry.beforeDocs);
+    const log = await recordChangeLog(
+      fsApi,
+      {
+        actionType: "Undo / Redo",
+        summary: `Undo: ${entry.label}`,
+        diffs: [{ field: "_undo", label: "Reverted", before: entry.label, after: "Restored previous state" }],
+        beforeDocs: entry.afterDocs,
+        afterDocs: entry.beforeDocs,
+        targetCount: entry.beforeDocs.length
+      },
+      state.changeLogs
+    );
+    state.changeLogs.unshift(log);
+    if (state.activeTab === "history") renderHistoryView();
+    toast(`Undid: ${entry.label}`, "info");
+  } catch (err) {
+    toast(`Undo failed: ${err.message}`, "error");
+  }
+}
+
+async function performRedo() {
+  const entry = undoManager.popRedo();
+  if (!entry) return;
+  syncUndoRedoButtons();
+  try {
+    await applyDocSnapshots(fsApi, entry.afterDocs);
+    applySnapshotsToLocalState(entry.afterDocs);
+    const log = await recordChangeLog(
+      fsApi,
+      {
+        actionType: "Undo / Redo",
+        summary: `Redo: ${entry.label}`,
+        diffs: [{ field: "_redo", label: "Reapplied", before: "Previous state", after: entry.label }],
+        beforeDocs: entry.beforeDocs,
+        afterDocs: entry.afterDocs,
+        targetCount: entry.afterDocs.length
+      },
+      state.changeLogs
+    );
+    state.changeLogs.unshift(log);
+    if (state.activeTab === "history") renderHistoryView();
+    toast(`Redid: ${entry.label}`, "info");
+  } catch (err) {
+    toast(`Redo failed: ${err.message}`, "error");
+  }
+}
+
+async function revertChangeLogEntry(logId) {
+  const entry = state.changeLogs.find((l) => l.id === logId);
+  if (!entry || !entry.canRevert || !Array.isArray(entry.beforeDocs) || !entry.beforeDocs.length) {
+    return toast("This entry does not have revert snapshots.", "error");
+  }
+  if (!confirm(`Revert "${entry.summary}" back to its previous values?`)) return;
+  try {
+    await applyDocSnapshots(fsApi, entry.beforeDocs);
+    applySnapshotsToLocalState(entry.beforeDocs);
+    undoManager.push({
+      label: `Revert: ${entry.summary}`,
+      actionType: "Undo / Redo",
+      beforeDocs: entry.afterDocs || [],
+      afterDocs: entry.beforeDocs
+    });
+    syncUndoRedoButtons();
+    const log = await recordChangeLog(
+      fsApi,
+      {
+        actionType: "Undo / Redo",
+        summary: `Reverted: ${entry.summary}`,
+        diffs: [{ field: "_revert", label: "Action", before: entry.summary, after: "Reverted from History" }],
+        beforeDocs: entry.afterDocs || [],
+        afterDocs: entry.beforeDocs,
+        targetCount: entry.beforeDocs.length
+      },
+      state.changeLogs
+    );
+    state.changeLogs.unshift(log);
+    renderHistoryView();
+    toast(`Reverted: ${entry.summary}`, "success");
+  } catch (err) {
+    toast(`Revert failed: ${err.message}`, "error");
   }
 }
 
@@ -516,14 +874,16 @@ function renderWatchKPIs(filtered) {
 
 // ==================== TABLE HEADER & ROW RENDERING (COMPACT vs DETAILED + PACKAGES + COLORWAYS) ====================
 function getColCount() {
-  return state.columnsMode === "detailed" ? 17 : 10;
+  return state.columnsMode === "detailed" ? 18 : 11;
 }
 
 function renderTableHeader() {
   const isDetailed = state.columnsMode === "detailed";
+  const checkTh = `<th class="col-check"><input id="wl-select-all" type="checkbox" aria-label="Select all on page" /></th>`;
   if (isDetailed) {
     $("wl-thead").innerHTML = `
       <tr>
+        ${checkTh}
         <th style="width:64px;">#ID</th>
         <th style="width:56px;">Photo</th>
         <th style="min-width:190px;">Model &amp; Colorway</th>
@@ -546,6 +906,7 @@ function renderTableHeader() {
   } else {
     $("wl-thead").innerHTML = `
       <tr>
+        ${checkTh}
         <th style="width:64px;">#ID</th>
         <th style="width:58px;">Photo</th>
         <th style="min-width:220px;">Model &amp; Colorway</th>
@@ -596,8 +957,11 @@ function buildCompactCostStackHTML(w) {
 function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: false, leaderCost: 0 }, ogContext = null) {
   const isDetailed = state.columnsMode === "detailed";
   const isSold = w.lifecycleStatus === "Sold";
-  const thumb = w.photoUrl ? getPhotoUrl(w.photoUrl, "thumb") : "";
-  const full = w.photoUrl ? getPhotoUrl(w.photoUrl, "full") : "";
+  const photos = getWatchPhotos(w);
+  const thumb = photos[0] ? getPhotoUrl(photos[0], "thumb") : "";
+  const full = photos[0] ? getPhotoUrl(photos[0], "full") : "";
+  const displayName = (w.model || "").trim() || w.orderId || "Watch";
+  const isSelected = state.selectedWatchIds.has(w.id);
   const condChips = (w.conditions || [])
     .map((c) => `<span class="chip chip-${getTagColor(c)}">${escHtml(c)}</span>`)
     .join("");
@@ -611,7 +975,7 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
     : null;
   const queued = inQueueSet.has(w.id);
 
-  const hasNote = Boolean((w.orderId || "").trim() || (w.labelNotes || w.cellNote || "").trim());
+  const hasNote = Boolean((w.orderId || "").trim() || getCleanNoteBody(w));
   const statusOptions = LIFECYCLE_STATUSES.map(
     (s) => `<option value="${escHtml(s.value)}" ${w.lifecycleStatus === s.value ? "selected" : ""}>${escHtml(s.label)}</option>`
   ).join("");
@@ -624,6 +988,7 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
 
   // Package classes & merged attributes
   const rowClasses = [isSold ? "row-sold" : ""];
+  if (isSelected) rowClasses.push("row-selected");
   if (w.packageId) rowClasses.push(w.packageRole === "leader" ? "row-pkg-leader" : "row-pkg-member");
   if (ogContext?.isGrouped) {
     rowClasses.push("og-row", `og-${ogContext.type}`, `og-${ogContext.pos}`);
@@ -722,22 +1087,31 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
       </td>`
     : `<td class="col-batch-id"><span class="batch-pill">${w.batchId ? "#" + escHtml(w.batchId) : "—"}</span></td>`;
 
+  const modelTrim = (w.model || "").trim();
+  const modelSpanHTML = modelTrim
+    ? `<span class="inline-cell model-cell-title" data-inline-edit="model" data-id="${escHtml(w.id)}" title="${escHtml(w.listingTitle || "Click to edit model inline")}">${escHtml(modelTrim)}</span>`
+    : `<span class="inline-cell model-cell-title model-empty" data-inline-edit="model" data-id="${escHtml(w.id)}" title="${escHtml(w.listingTitle || "Click to enter Model No.")}">+ Enter Model No.</span>`;
+
   return `
     <tr class="${rowClasses.join(" ")}" data-watch-row="${escHtml(w.id)}" ${ogKeyAttr}>
+      <td class="col-check"><input type="checkbox" class="row-select-cb" data-row-select="${escHtml(w.id)}" ${isSelected ? "checked" : ""} aria-label="Select watch" /></td>
       ${batchCellHTML}
       <td>
         ${
           thumb
-            ? `<img class="watch-thumb" src="${escHtml(thumb)}" data-full="${escHtml(full)}" data-caption="${escHtml(w.model)}" data-sub="#${escHtml(w.batchId || "—")} · ${escHtml(formatHKD(w.totalCost))}" alt="${escHtml(w.model)}" loading="lazy" />`
-            : `<div class="watch-thumb-empty">No<br/>Img</div>`
+            ? `<div class="thumb-wrap">
+                <img class="watch-thumb" src="${escHtml(thumb)}" data-gallery-watch="${escHtml(w.id)}" data-full="${escHtml(full)}" data-caption="${escHtml(displayName)}" data-sub="#${escHtml(w.batchId || "—")} · ${escHtml(formatHKD(w.totalCost))}" alt="${escHtml(displayName)}" loading="lazy" />
+                ${photos.length > 1 ? `<span class="thumb-count-badge">📷 ${photos.length}</span>` : ""}
+              </div>`
+            : `<div class="watch-thumb-empty" data-gallery-watch="${escHtml(w.id)}" style="cursor:pointer;" title="Click to add photos">No<br/>Img</div>`
         }
       </td>
       <td class="${colorClass}" ${colorStyle} data-note-hover="${escHtml(w.id)}">
         ${hasNote ? `<span class="note-corner" title="Has Order ID / Remarks"></span>` : ""}
         <div style="display:flex; align-items:center; flex-wrap:wrap; gap:3px;">
-          <span class="inline-cell model-cell-title" data-inline-edit="model" data-id="${escHtml(w.id)}" title="Click to edit model inline">${escHtml(w.model)}</span>
+          ${modelSpanHTML}
           ${w.modelUrl ? `<a href="${escHtml(w.modelUrl)}" target="_blank" rel="noopener" style="font-size:11px;">↗</a>` : ""}
-          <button type="button" class="note-btn ${hasNote ? "has-note" : ""}" data-open-note="${escHtml(w.id)}" data-note-hover="${escHtml(w.id)}" title="${hasNote ? "Hover to view · Click to edit Order ID & Remarks" : "Add Order ID & Remarks"}">📝${w.orderId ? "" : ""}</button>
+          <button type="button" class="note-btn ${hasNote ? "has-note" : ""}" data-open-note="${escHtml(w.id)}" data-note-hover="${escHtml(w.id)}" title="${hasNote ? "Hover to view · Click to edit Order ID & Remarks" : "Add Order ID & Remarks"}">📝</button>
         </div>
         <div class="model-cell-meta">
           ${w.location ? `<span class="loc-badge">@${escHtml(w.location)}</span>` : ""}
@@ -1003,18 +1377,24 @@ function renderWatchesView() {
         const primaryProxy = g.items[0]?.proxyService || "";
         const latestDate = g.items.map((x) => x.purchaseDate).filter(Boolean).sort().pop() || "";
         const isCollapsed = state.collapsedBatches.has(g.batchId);
+        const batchIds = allInBatch.map((x) => x.id);
+        const selInBatch = batchIds.filter((id) => state.selectedWatchIds.has(id)).length;
+        const allBatchChecked = batchIds.length > 0 && selInBatch === batchIds.length;
 
         htmlParts.push(`
           <tr class="batch-group-row ${isCollapsed ? "collapsed" : ""}" data-batch-group="${escHtml(g.batchId)}">
             <td colspan="${colSpan}">
               <div class="batch-group-inner">
-                <div class="batch-group-left" data-toggle-batch="${escHtml(g.batchId)}">
-                  <span class="batch-chevron">▼</span>
-                  <span>📦 Batch #${escHtml(g.batchId)}${latestDate ? ` (${formatDateDisplay(latestDate)})` : ""}</span>
-                  <span class="batch-count-pill">Total Watches: ${allInBatch.length}</span>
-                  ${primaryProxy ? `<span class="batch-meta-pill">${escHtml(primaryProxy)}</span>` : ""}
-                  <span class="batch-meta-pill">Cost: ${formatHKD(batchCost)}</span>
-                  ${batchSold ? `<span class="batch-meta-pill" style="color:var(--profit);">Sold: ${batchSold}</span>` : ""}
+                <div class="batch-group-left">
+                  <input type="checkbox" class="batch-select-cb" data-batch-select="${escHtml(g.batchId)}" ${allBatchChecked ? "checked" : ""} title="Select / deselect all watches in Batch #${escHtml(g.batchId)}" />
+                  <div style="display:inline-flex; align-items:center; gap:8px;" data-toggle-batch="${escHtml(g.batchId)}">
+                    <span class="batch-chevron">▼</span>
+                    <span>📦 Batch #${escHtml(g.batchId)}${latestDate ? ` (${formatDateDisplay(latestDate)})` : ""}</span>
+                    <span class="batch-count-pill">Total Watches: ${allInBatch.length}</span>
+                    ${primaryProxy ? `<span class="batch-meta-pill">${escHtml(primaryProxy)}</span>` : ""}
+                    <span class="batch-meta-pill">Cost: ${formatHKD(batchCost)}</span>
+                    ${batchSold ? `<span class="batch-meta-pill" style="color:var(--profit);">Sold: ${batchSold}</span>` : ""}
+                  </div>
                 </div>
                 <div class="batch-group-actions">
                   <button class="btn btn-xs" type="button" data-batch-print="${escHtml(g.batchId)}">🖨 Print #${escHtml(g.batchId)}</button>
@@ -1053,25 +1433,27 @@ function renderWatchesView() {
       $("wl-grid").innerHTML = pageItems
         .map((w) => {
           const isSold = w.lifecycleStatus === "Sold";
-          const thumb = w.photoUrl ? getPhotoUrl(w.photoUrl, "label") : "";
-          const full = w.photoUrl ? getPhotoUrl(w.photoUrl, "full") : "";
+          const photos = getWatchPhotos(w);
+          const thumb = photos[0] ? getPhotoUrl(photos[0], "label") : "";
+          const displayName = (w.model || "").trim() || w.orderId || "Watch";
           const condChips = (w.conditions || []).slice(0, 4).map((c) => `<span class="chip chip-${getTagColor(c)}">${escHtml(c)}</span>`).join("");
           const profitVal = isSold ? (w.netProfit != null ? Number(w.netProfit) : round2((Number(w.salesPrice) || 0) - (Number(w.totalCost) || 0))) : null;
           const queued = inQueueSet.has(w.id);
-          const hasNote = Boolean((w.orderId || "").trim() || (w.labelNotes || w.cellNote || "").trim());
+          const hasNote = Boolean((w.orderId || "").trim() || getCleanNoteBody(w));
 
           return `
             <article class="watch-card" ${w.customColor ? `style="border-top: 4px solid ${escHtml(w.customColor)};"` : ""}>
-              <div class="watch-card-media" data-lightbox-src="${escHtml(full)}" data-caption="${escHtml(w.model)}" data-sub="#${escHtml(w.batchId || "—")} · ${escHtml(formatHKD(w.totalCost))}">
-                ${thumb ? `<img src="${escHtml(thumb)}" alt="${escHtml(w.model)}" loading="lazy" />` : `<span style="color:var(--ink-muted); font-size:12px;">No Photo</span>`}
+              <div class="watch-card-media" data-gallery-watch="${escHtml(w.id)}">
+                ${thumb ? `<img src="${escHtml(thumb)}" alt="${escHtml(displayName)}" loading="lazy" />` : `<span style="color:var(--ink-muted); font-size:12px;">No Photo</span>`}
                 <div class="watch-card-badges">
                   <span class="batch-pill">${w.batchId ? "#" + escHtml(w.batchId) : "—"}</span>
                   ${statusChipHTML(w.lifecycleStatus)}
                 </div>
+                ${photos.length > 1 ? `<span class="thumb-count-badge" style="bottom:6px; right:6px; font-size:10.5px;">📷 ${photos.length}</span>` : ""}
               </div>
               <div class="watch-card-body">
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
-                  <div class="model-cell-title">${escHtml(w.model)}</div>
+                  <div class="model-cell-title ${w.model ? "" : "model-empty"}">${escHtml((w.model || "").trim() || "+ Enter Model No.")}</div>
                   <button type="button" class="note-btn ${hasNote ? "has-note" : ""}" data-open-note="${escHtml(w.id)}" data-note-hover="${escHtml(w.id)}">📝</button>
                 </div>
                 <div style="font-size:11.5px; color:var(--ink-secondary);">
@@ -1105,6 +1487,44 @@ function renderWatchesView() {
     $("wl-grid-pagination-top").innerHTML = paginationHTML;
     $("wl-grid-pagination").innerHTML = paginationHTML;
   }
+
+  updateSelectionUI();
+}
+
+function updateSelectionUI() {
+  const count = state.selectedWatchIds.size;
+  const bar = $("bulk-action-bar");
+  if (bar) {
+    bar.classList.toggle("hidden", count === 0);
+    $("bulk-sel-count").textContent = `${count} selected`;
+  }
+
+  // Sync row checkbox states & row-selected classes without full re-render
+  document.querySelectorAll("#wl-tbody tr[data-watch-row]").forEach((tr) => {
+    const id = tr.dataset.watchRow;
+    const checked = state.selectedWatchIds.has(id);
+    tr.classList.toggle("row-selected", checked);
+    const cb = tr.querySelector(".row-select-cb");
+    if (cb) cb.checked = checked;
+  });
+
+  // Sync header select-all checkbox (indeterminate when partial)
+  const master = $("wl-select-all");
+  if (master) {
+    const pageRowIds = [...document.querySelectorAll("#wl-tbody .row-select-cb")].map((cb) => cb.dataset.rowSelect);
+    const checkedCount = pageRowIds.filter((id) => state.selectedWatchIds.has(id)).length;
+    master.checked = pageRowIds.length > 0 && checkedCount === pageRowIds.length;
+    master.indeterminate = checkedCount > 0 && checkedCount < pageRowIds.length;
+  }
+
+  // Sync per-batch checkboxes (indeterminate when partial)
+  document.querySelectorAll(".batch-select-cb").forEach((cb) => {
+    const b = cb.dataset.batchSelect;
+    const batchIds = state.watches.filter((w) => (String(w.batchId || "Unassigned").trim() || "Unassigned") === b).map((w) => w.id);
+    const selCount = batchIds.filter((id) => state.selectedWatchIds.has(id)).length;
+    cb.checked = batchIds.length > 0 && selCount === batchIds.length;
+    cb.indeterminate = selCount > 0 && selCount < batchIds.length;
+  });
 }
 
 // ==================== FLOATING HOVER NOTE CARD & COST BREAKDOWN CARD ====================
@@ -1122,15 +1542,16 @@ function showNoteHoverCard(watchId, clientX, clientY) {
   const w = state.watches.find((x) => x.id === watchId);
   if (!w) return;
   const orderId = (w.orderId || "").trim();
-  const body = (w.labelNotes || w.cellNote || "").trim();
+  const body = getCleanNoteBody(w);
   if (!orderId && !body) {
     $("note-hover-card").classList.add("hidden");
     return;
   }
+  const titleText = (w.model || "").trim() || orderId || "Watch";
   const card = $("note-hover-card");
   card.innerHTML = `
     <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
-      <strong class="mono" style="font-size:12.5px;">${escHtml(w.model)}</strong>
+      <strong class="mono" style="font-size:12.5px;">${escHtml(titleText)}</strong>
       ${orderId ? `<span class="order-id-pill">${escHtml(orderId)}</span>` : ""}
     </div>
     ${body ? `<div class="hover-note-body">${escHtml(body)}</div>` : ""}
@@ -1144,9 +1565,10 @@ function showCostHoverCard(watchId, clientX, clientY) {
   if (window.innerWidth < 768 || state.columnsMode === "detailed") return;
   const w = state.watches.find((x) => x.id === watchId);
   if (!w || w.packageRole === "member") return;
+  const titleText = (w.model || "").trim() || w.orderId || "Watch";
   const card = $("cost-hover-card");
   card.innerHTML = `
-    <div style="font-weight:800; font-size:12px; margin-bottom:5px;">Cost Breakdown · ${escHtml(w.model)}</div>
+    <div style="font-weight:800; font-size:12px; margin-bottom:5px;">Cost Breakdown · ${escHtml(titleText)}</div>
     <div class="cost-breakdown-row"><span>Foreign Price</span><span>${w.foreignPrice ? escHtml(formatForeign(w.foreignPrice, w.foreignCurrency || "JPY")) : "—"}</span></div>
     <div class="cost-breakdown-row"><span>Ex. Rate</span><span>${w.fxRate ? Number(w.fxRate).toFixed(5) : "—"}</span></div>
     <div class="cost-breakdown-row"><span>Unit Paid (HK$)</span><span>${fmtShortMoney(w.unitPriceHKD)}</span></div>
@@ -1207,33 +1629,35 @@ function startInlineEdit(cellEl) {
       return;
     }
 
-    const updated = { ...w, [field]: newVal, useManualTotal: false };
-    const patch = { [field]: newVal };
+    const before = cloneDoc(w);
+    const updated = { ...cloneDoc(w), [field]: newVal };
 
     if (["foreignPrice", "unitPriceHKD", "serviceFee", "tax", "localShipping", "intlShipping", "discount", "salesPrice"].includes(field)) {
+      updated.useManualTotal = false;
       if (field === "salesPrice" && newVal > 0 && updated.lifecycleStatus !== "Sold") {
         updated.lifecycleStatus = "Sold";
-        patch.lifecycleStatus = "Sold";
-        if (!updated.soldDate) patch.soldDate = todayISO();
+        if (!updated.soldDate) updated.soldDate = todayISO();
       }
       const calc = computeWatchCosts(updated);
-      patch.fxRate = calc.fxRate;
-      patch.unitPriceHKD = calc.unitPriceHKD;
-      patch.totalCost = calc.totalCost;
-      patch.useManualTotal = false;
-      patch.netProfit = calc.netProfit;
+      updated.fxRate = calc.fxRate;
+      updated.unitPriceHKD = calc.unitPriceHKD;
+      updated.totalCost = calc.totalCost;
+      updated.netProfit = calc.netProfit;
     }
 
     try {
-      await updateDoc(doc(db, "watches", watchId), patch);
-      Object.assign(w, patch);
-      renderWatchesView();
+      const label = updated.model || updated.orderId || "Watch";
+      await commitTrackedChange({
+        actionType: "Inline Edit",
+        summary: `Edited ${field} on ${label}`,
+        watchChanges: [{ id: watchId, before, after: updated }]
+      });
       const row = document.querySelector(`[data-watch-row="${watchId}"] [data-inline-edit="${field}"]`);
       if (row) {
         row.classList.add("saved-flash");
         setTimeout(() => row.classList.remove("saved-flash"), 700);
       }
-      toast(`Saved ${w.model}`, "success");
+      toast(`Saved ${label}`, "success");
     } catch (err) {
       toast(`Save failed: ${err.message}`, "error");
       cellEl.innerHTML = originalHTML;
@@ -1275,9 +1699,10 @@ function openNotePopover(watchId, anchorEl) {
   $("cost-popover").classList.add("hidden");
   $("note-hover-card").classList.add("hidden");
   state.notePopoverWatchId = watchId;
-  $("note-popover-title").textContent = `Notes — ${w.model}`;
+  const titleText = (w.model || "").trim() || w.orderId || "Watch";
+  $("note-popover-title").textContent = `Notes — ${titleText}`;
   $("np-order-id").value = w.orderId || "";
-  $("np-notes").value = w.labelNotes || w.cellNote || "";
+  $("np-notes").value = getCleanNoteBody(w);
   const pop = $("note-popover");
   pop.classList.remove("hidden");
   const rect = anchorEl.getBoundingClientRect();
@@ -1604,16 +2029,18 @@ function recalcSingleBulkRow(r) {
 function renderBulkStagingTable() {
   const tbody = $("bk-tbody");
   if (!state.bulkRows.length) {
-    tbody.innerHTML = `<tr><td colspan="16" style="text-align:center; padding:24px; color:var(--ink-muted);">Paste a Funbid table (Ctrl+V above) or upload a screenshot/PDF to load 10–20 watches at once.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="17" style="text-align:center; padding:24px; color:var(--ink-muted);">Paste a Funbid table (Ctrl+V above) or upload a screenshot/PDF to load 10–20 watches at once.</td></tr>`;
     updateBulkTotalsBar();
     return;
   }
 
+  const defaultDate = $("bk-date").value || todayISO();
   tbody.innerHTML = state.bulkRows
     .map((r, idx) => {
       recalcSingleBulkRow(r);
       const isLotSplit = Boolean(r.splitGroupId && r.splitCount > 1);
       const isSharedOrder = Boolean(r.sharedOrderId);
+      const photos = getWatchPhotos(r);
       const trClasses = [];
       if (isLotSplit) trClasses.push("bk-row-lot");
       else if (isSharedOrder) trClasses.push("bk-row-shared");
@@ -1624,8 +2051,14 @@ function renderBulkStagingTable() {
             <div>${idx + 1}</div>
             ${isLotSplit ? `<span class="bk-group-pill lot">${r.splitIndex}/${r.splitCount}</span>` : ""}
           </td>
-          <td>${r.photoUrl ? `<img src="${escHtml(r.photoUrl)}" style="width:36px; height:36px; object-fit:contain; border-radius:4px; background:#fff;" />` : "—"}</td>
-          <td><input type="text" data-bk-field="model" value="${escHtml(r.model)}" placeholder="e.g. DW-6300-1A" list="datalist-models" /></td>
+          <td>
+            ${
+              photos[0]
+                ? `<div class="thumb-wrap"><img src="${escHtml(photos[0])}" style="width:36px; height:36px; object-fit:contain; border-radius:4px; background:#fff;" />${photos.length > 1 ? `<span class="thumb-count-badge" style="font-size:8.5px; padding:0 3px;">${photos.length}</span>` : ""}</div>`
+                : "—"
+            }
+          </td>
+          <td><input type="text" data-bk-field="model" value="${escHtml(r.model)}" placeholder="Optional (blank)" title="${escHtml(r.listingTitle || "Leave blank to fill later in Watch List")}" list="datalist-models" /></td>
           <td>
             <div class="bk-id-cell">
               <input type="text" data-bk-field="orderId" value="${escHtml(r.orderId)}" placeholder="q12455..." />
@@ -1633,16 +2066,17 @@ function renderBulkStagingTable() {
             </div>
             ${isSharedOrder ? `<span class="bk-group-pill shared" title="Funbid combined order ${escHtml(r.sharedOrderId)} (${r.sharedOrderApplied ? "Local & Fee split equally · Disc proportional by Paid HK$" : "Raw unsplit values"})">${escHtml(r.sharedOrderId)} · ${r.sharedOrderIndex}/${r.sharedOrderSize}</span>` : ""}
           </td>
+          <td><input type="date" class="bk-date-input" data-bk-field="purchaseDate" value="${escHtml(r.purchaseDate || defaultDate)}" title="Actual purchase date (auto-filled from 結束時間 when fetched)" /></td>
           <td><input type="number" step="0.001" class="num" data-bk-field="weightKg" value="${r.weightKg || ""}" /></td>
           <td><input type="number" step="1" class="num" data-bk-field="foreignPrice" value="${r.foreignPrice || ""}" /></td>
           <td><input type="number" step="0.01" class="num" data-bk-field="unitPriceHKD" value="${r.unitPriceHKD || ""}" /></td>
-          <td class="col-num mono" style="font-size:11.5px; color:var(--ink-secondary);">${r.fxRate ? r.fxRate.toFixed(5) : "—"}</td>
+          <td class="col-num mono bk-fx-cell" style="font-size:11.5px; color:var(--ink-secondary);">${r.fxRate ? r.fxRate.toFixed(5) : "—"}</td>
           <td><input type="number" step="0.01" class="num" data-bk-field="serviceFee" value="${r.serviceFee || ""}" /></td>
           <td><input type="number" step="0.01" class="num" data-bk-field="tax" value="${r.tax || ""}" /></td>
           <td><input type="number" step="0.01" class="num" data-bk-field="localShipping" value="${r.localShipping || ""}" /></td>
           <td><input type="number" step="0.01" class="num" data-bk-field="intlShipping" value="${r.intlShipping || ""}" /></td>
           <td><input type="number" step="0.01" class="num" data-bk-field="discount" value="${r.discount || ""}" /></td>
-          <td class="col-num mono" style="font-weight:700;">${formatHKD(r.totalCost)}</td>
+          <td class="col-num mono bk-total-cell" style="font-weight:700;">${formatHKD(r.totalCost)}</td>
           <td><input type="text" data-bk-field="labelNotes" value="${escHtml(r.labelNotes)}" placeholder="Notes / defects" /></td>
           <td>
             <div class="bk-row-actions">
@@ -1658,20 +2092,171 @@ function renderBulkStagingTable() {
   updateBulkTotalsBar();
 }
 
+async function handleBulkFetchAll() {
+  if (!state.bulkRows.length) return toast("Paste or add rows first.", "error");
+  const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+  if (!fetcherUrl) {
+    toast("Set up your free Option 6B Apps Script URL in Import & Settings → Section 6 (or use the Option 6A Bookmarklet).", "info");
+    return;
+  }
+
+  const btn = $("btn-bk-fetch-all");
+  const statusEl = $("bk-status-msg");
+  btn.disabled = true;
+
+  // Deduplicate by orderId / auctionId so split lots only fetch once
+  const uniqueRows = [];
+  const cache = new Map();
+  for (const r of state.bulkRows) {
+    const key = String(r.orderId || r.proxyUrl || "").trim().toLowerCase();
+    if (!key) continue;
+    if (!cache.has(key)) {
+      cache.set(key, null);
+      uniqueRows.push({ key, orderId: r.orderId, proxyUrl: r.proxyUrl });
+    }
+  }
+
+  let done = 0;
+  let okCount = 0;
+  let photoTotal = 0;
+
+  try {
+    const CONCURRENCY = 3;
+    for (let i = 0; i < uniqueRows.length; i += CONCURRENCY) {
+      const slice = uniqueRows.slice(i, i + CONCURRENCY);
+      await Promise.all(
+        slice.map(async (entry) => {
+          try {
+            const info = await fetchListingDetails(entry.orderId, entry.proxyUrl, fetcherUrl);
+            cache.set(entry.key, info);
+            okCount += 1;
+            photoTotal += info.photos.length;
+          } catch (err) {
+            console.warn("Fetch failed for", entry.orderId, err);
+          } finally {
+            done += 1;
+            statusEl.textContent = `Fetching listings ${done}/${uniqueRows.length}... (${okCount} OK · ${photoTotal} photos)`;
+          }
+        })
+      );
+    }
+
+    state.bulkRows.forEach((r) => {
+      const key = String(r.orderId || r.proxyUrl || "").trim().toLowerCase();
+      const info = cache.get(key);
+      if (!info) return;
+      if (info.purchaseDate) r.purchaseDate = info.purchaseDate;
+      if (info.title) r.listingTitle = info.title;
+      // Only auto-fill model when blank and NOT a split multi-watch lot
+      if (!(r.model || "").trim() && info.model && !(r.splitGroupId && r.splitCount > 1)) {
+        r.model = info.model;
+      }
+      if (info.photos.length) {
+        r.photos = info.photos;
+        r.photoUrl = info.photos[0];
+      }
+    });
+
+    renderBulkStagingTable();
+    statusEl.textContent = `Fetched ${okCount}/${uniqueRows.length} listings (${photoTotal} seller photos found)!`;
+    toast(`Fetched ${okCount}/${uniqueRows.length} listings (${photoTotal} photos).`, okCount > 0 ? "success" : "error");
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function applyClipToBulkRows(clip) {
+  if (!clip || !clip.isClip) return false;
+  const oid = (clip.orderId || "").trim().toLowerCase();
+  const matched = oid
+    ? state.bulkRows.filter((r) => String(r.orderId || "").trim().toLowerCase() === oid)
+    : [];
+
+  if (matched.length) {
+    matched.forEach((r) => {
+      if (clip.purchaseDate) r.purchaseDate = clip.purchaseDate;
+      if (clip.title) r.listingTitle = clip.title;
+      if (!(r.model || "").trim() && clip.model && !(r.splitGroupId && r.splitCount > 1)) r.model = clip.model;
+      if (clip.photos.length) {
+        r.photos = clip.photos;
+        r.photoUrl = clip.photos[0];
+      }
+    });
+    renderBulkStagingTable();
+    $("bk-status-msg").textContent = `Updated ${matched.length} staged row(s) for ${clip.orderId}: ${clip.photos.length} photo(s)${clip.purchaseDate ? ` · ${clip.purchaseDate}` : ""}!`;
+    toast(`Applied ${clip.photos.length} photo(s) to ${clip.orderId}!`, "success");
+    return true;
+  }
+
+  state.bulkRows.push({
+    photoUrl: clip.photos[0] || "",
+    photos: clip.photos,
+    orderId: clip.orderId || "",
+    model: clip.model || "",
+    listingTitle: clip.title || "",
+    purchaseDate: clip.purchaseDate || ($("bk-date").value || todayISO()),
+    weightKg: 0,
+    foreignCurrency: "JPY",
+    foreignPrice: 0,
+    unitPriceHKD: 0,
+    fxRate: 0,
+    serviceFee: 0,
+    serviceFeeCurrency: "HKD",
+    tax: 0,
+    localShipping: 0,
+    intlShipping: 0,
+    discount: 0,
+    totalCost: 0,
+    proxyUrl: clip.orderId ? `https://page.auctions.yahoo.co.jp/jp/auction/${clip.orderId}` : "",
+    itemGrade: "Pre-Owned",
+    conditions: ["Watch Only", "Used Condition"],
+    labelNotes: ""
+  });
+  renderBulkStagingTable();
+  toast(`Added ${clip.orderId || "listing"} with ${clip.photos.length} photo(s)!`, "success");
+  return true;
+}
+
 async function handleBulkCommit() {
   if (!state.bulkRows.length) return toast("Add or extract at least 1 watch first.", "error");
   const batchId = $("bk-batch").value.trim().replace(/^#/, "");
   if (!batchId) return toast("Please enter a Target Batch ID #.", "error");
 
   const proxyService = $("bk-proxy").value || "Funbid (Yahoo)";
-  const purchaseDate = $("bk-date").value || todayISO();
+  const fallbackDate = $("bk-date").value || todayISO();
   const lifecycleStatus = $("bk-status").value || "In Transit";
   const maxSort = Math.max(0, ...state.watches.map((w) => Number(w.sortOrder) || 0));
+  const shouldSyncCloud = Boolean($("bk-auto-cloudinary")?.checked) && isCloudinaryConfigured(state.settings);
+
+  const commitBtn = $("btn-bk-commit");
+  commitBtn.disabled = true;
+  const origBtnText = commitBtn.textContent;
 
   try {
-    const batch = writeBatch(db);
-    const created = [];
-    state.bulkRows.forEach((r, idx) => {
+    const urlCache = new Map();
+    let syncedPhotos = 0;
+    let failedPhotos = 0;
+    const syncedRows = [];
+
+    for (let idx = 0; idx < state.bulkRows.length; idx++) {
+      const r = state.bulkRows[idx];
+      let photos = getWatchPhotos(r);
+      let photoBytes = {};
+
+      if (shouldSyncCloud && photos.some((u) => isExternalPhotoUrl(u))) {
+        commitBtn.textContent = `Syncing photos ${idx + 1}/${state.bulkRows.length}...`;
+        $("bk-status-msg").textContent = `Syncing photos to Cloudinary (${idx + 1}/${state.bulkRows.length})...`;
+        const syncRes = await syncPhotosListToCloudinary(photos, state.settings, { includeGithub: false, urlCache });
+        photos = syncRes.photos;
+        photoBytes = syncRes.bytesByUrl;
+        syncedPhotos += syncRes.syncedCount;
+        failedPhotos += syncRes.failedCount;
+      }
+      syncedRows.push({ r, photos, photoBytes });
+    }
+
+    commitBtn.textContent = "Saving watches...";
+    const watchChanges = syncedRows.map(({ r, photos, photoBytes }, idx) => {
       recalcSingleBulkRow(r);
       const id = `w_${Date.now()}_${idx}`;
       const isLot = Boolean(r.splitGroupId && r.splitCount > 1);
@@ -1685,13 +2270,17 @@ async function handleBulkCommit() {
           : "";
       const orderGroupSize = isLot ? Number(r.splitCount) : isShared ? Number(r.sharedOrderSize) : 0;
       const orderGroupIndex = isLot ? Number(r.splitIndex) : isShared ? Number(r.sharedOrderIndex) : 0;
+      const cleanNotes = (r.labelNotes || "").trim();
 
       const docObj = {
         id,
         sortOrder: maxSort + idx + 1,
         batchId,
-        photoUrl: r.photoUrl || "",
-        model: (r.model || "").trim() || r.orderId || `Batch #${batchId} Watch ${idx + 1}`,
+        photoUrl: photos[0] || "",
+        photos,
+        photoBytes,
+        model: (r.model || "").trim(), // Leave strictly empty when blank (never fall back to auction ID!)
+        listingTitle: r.listingTitle || "",
         orderId: r.orderId || "",
         funbidOrderNo: r.funbidOrderNo || "",
         orderGroupId,
@@ -1704,9 +2293,9 @@ async function handleBulkCommit() {
         location: "",
         modNote: "",
         customColor: "",
-        labelNotes: r.labelNotes || "",
-        cellNote: [r.orderId, r.labelNotes].filter(Boolean).join("\n"),
-        purchaseDate,
+        labelNotes: cleanNotes,
+        cellNote: [r.orderId, cleanNotes].filter(Boolean).join("\n"),
+        purchaseDate: r.purchaseDate || fallbackDate,
         proxyService,
         proxyUrl: r.proxyUrl || "",
         weightGrams: r.weightKg ? `${Math.round(r.weightKg * 1000)}g` : "",
@@ -1732,21 +2321,322 @@ async function handleBulkCommit() {
         soldDate: "",
         salesChannel: ""
       };
-      batch.set(doc(db, "watches", id), docObj);
-      created.push(docObj);
+      return { id, before: null, after: docObj };
     });
 
-    await batch.commit();
-    state.watches.push(...created);
+    await commitTrackedChange({
+      actionType: "Bulk Import",
+      summary: `Bulk imported ${watchChanges.length} watch(es) to Batch #${batchId}`,
+      watchChanges,
+      customDiffs: [
+        { field: "batchId", label: "Batch", before: "—", after: `#${batchId} (${watchChanges.length} watches)` },
+        ...(syncedPhotos ? [{ field: "photos", label: "Cloudinary Sync", before: "External", after: `${syncedPhotos} uploaded` }] : [])
+      ]
+    });
+
     state.bulkRows = [];
     $("bk-split-popover").classList.add("hidden");
     closeModal("bulk-modal", true);
-    refreshDynamicFilterOptions();
-    renderAll();
-    toast(`Successfully added ${created.length} watches to Batch #${batchId}!`, "success");
+    const syncNote = syncedPhotos ? ` · ${syncedPhotos} photo(s) synced to Cloudinary` : "";
+    const failNote = failedPhotos ? ` (${failedPhotos} photo fallback)` : "";
+    toast(`Added ${watchChanges.length} watches to Batch #${batchId}${syncNote}${failNote}!`, "success");
   } catch (err) {
     toast(`Bulk save failed: ${err.message}`, "error");
+  } finally {
+    commitBtn.disabled = false;
+    commitBtn.textContent = origBtnText;
   }
+}
+
+// ==================== MULTI-SELECT BULK EDIT, PHOTO SYNC & CLEANUP ====================
+function openBulkEditModal() {
+  const ids = [...state.selectedWatchIds];
+  if (!ids.length) return toast("Select at least 1 watch first.", "info");
+  $("bulk-edit-form").reset();
+  state.beSelectedConditions.clear();
+  state.beSelectedColor = "";
+  document.querySelectorAll("#be-cond-picker [data-cond-tag]").forEach((b) => b.classList.remove("selected"));
+  document.querySelectorAll("#be-color-picker [data-color-hex]").forEach((b) => b.classList.remove("selected"));
+  $("be-summary").textContent = `Editing ${ids.length} selected watch${ids.length === 1 ? "" : "es"}. Check only the fields you want to update:`;
+  openModal("bulk-edit-modal");
+}
+
+async function handleApplyBulkEdit(e) {
+  e.preventDefault();
+  const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
+  if (!targets.length) return;
+
+  const chkStatus = $("be-chk-status").checked;
+  const chkBatch = $("be-chk-batch").checked;
+  const chkDate = $("be-chk-date").checked;
+  const chkProxy = $("be-chk-proxy").checked;
+  const chkLoc = $("be-chk-location").checked;
+  const chkGrade = $("be-chk-grade").checked;
+  const chkConds = $("be-chk-conds").checked;
+  const chkColor = $("be-chk-color").checked;
+  const chkIntl = $("be-chk-intl").checked;
+  const chkSales = $("be-chk-sales").checked;
+
+  if (![chkStatus, chkBatch, chkDate, chkProxy, chkLoc, chkGrade, chkConds, chkColor, chkIntl, chkSales].some(Boolean)) {
+    return toast("Check at least one field to update.", "error");
+  }
+
+  let intlShares = null;
+  if (chkIntl) {
+    const totalIntl = parseFloat($("be-intl-total").value) || 0;
+    const mode = $("be-intl-mode").value;
+    const weights = targets.map((w) => {
+      const m = String(w.weightGrams || "").match(/([0-9.]+)/);
+      return m ? parseFloat(m[1]) || 0 : 0;
+    });
+    intlShares =
+      mode === "weight" && weights.some((v) => v > 0)
+        ? splitProportionalExact(totalIntl, weights, 2)
+        : splitEqualExact(totalIntl, targets.length, 2);
+  }
+
+  const changedLabels = [];
+  if (chkStatus) changedLabels.push(`Status → ${$("be-status").value}`);
+  if (chkBatch) changedLabels.push(`Batch → #${$("be-batch").value.trim().replace(/^#/, "")}`);
+  if (chkDate) changedLabels.push(`Date → ${$("be-date").value}`);
+  if (chkProxy) changedLabels.push(`Proxy → ${$("be-proxy").value}`);
+  if (chkLoc) changedLabels.push(`Location → ${$("be-location").value.trim() || "(cleared)"}`);
+  if (chkGrade) changedLabels.push(`Grade → ${$("be-grade").value}`);
+  if (chkConds) changedLabels.push(`Conditions (${$("be-cond-mode").value})`);
+  if (chkColor) changedLabels.push("Colorway / Mod");
+  if (chkIntl) changedLabels.push(`Intl Split ($${(parseFloat($("be-intl-total").value) || 0).toFixed(2)})`);
+  if (chkSales) changedLabels.push("Sold Date / Channel");
+
+  const watchChanges = targets.map((w, idx) => {
+    const before = cloneDoc(w);
+    const after = cloneDoc(w);
+
+    if (chkStatus) after.lifecycleStatus = $("be-status").value;
+    if (chkBatch) after.batchId = $("be-batch").value.trim().replace(/^#/, "");
+    if (chkDate) after.purchaseDate = $("be-date").value;
+    if (chkProxy) after.proxyService = $("be-proxy").value;
+    if (chkLoc) after.location = $("be-location").value.trim();
+    if (chkGrade) after.itemGrade = $("be-grade").value;
+
+    if (chkConds) {
+      const mode = $("be-cond-mode").value;
+      const picked = [...state.beSelectedConditions];
+      const cur = new Set(Array.isArray(after.conditions) ? after.conditions : []);
+      if (mode === "add") picked.forEach((t) => cur.add(t));
+      else if (mode === "remove") picked.forEach((t) => cur.delete(t));
+      else {
+        cur.clear();
+        picked.forEach((t) => cur.add(t));
+      }
+      after.conditions = [...cur];
+    }
+
+    if (chkColor) {
+      after.customColor = state.beSelectedColor;
+      const mod = $("be-mod-note").value.trim();
+      if (mod) after.modNote = mod;
+    }
+
+    if (chkIntl && intlShares) {
+      after.intlShipping = intlShares[idx] || 0;
+      after.useManualTotal = false;
+      const calc = computeWatchCosts(after);
+      after.totalCost = calc.totalCost;
+      after.netProfit = calc.netProfit;
+    }
+
+    if (chkSales) {
+      const sd = $("be-sold-date").value;
+      const sc = $("be-sales-channel").value;
+      if (sd) after.soldDate = sd;
+      if (sc) after.salesChannel = sc;
+    }
+
+    return { id: w.id, before, after };
+  });
+
+  try {
+    await commitTrackedChange({
+      actionType: chkStatus && changedLabels.length === 1 ? "Status Change" : "Bulk Edit",
+      summary: `Bulk edited ${watchChanges.length} watch(es): ${changedLabels.join(", ")}`,
+      watchChanges,
+      customDiffs: changedLabels.map((txt) => ({ field: "_bulk", label: "Change", before: `${watchChanges.length} watches`, after: txt }))
+    });
+    closeModal("bulk-edit-modal", true);
+    toast(`Updated ${watchChanges.length} watches!`, "success");
+  } catch (err) {
+    toast(`Bulk edit failed: ${err.message}`, "error");
+  }
+}
+
+async function handleSyncPhotosToCloudinary(targetWatches, includeGithub = false, statusEl = null) {
+  if (!isCloudinaryConfigured(state.settings)) {
+    return toast("Configure Cloudinary in Import & Settings first.", "error");
+  }
+
+  const eligible = targetWatches.filter((w) => {
+    const photos = getWatchPhotos(w);
+    return photos.some((u) => isExternalPhotoUrl(u) || (includeGithub && isGithubPhotoUrl(u)));
+  });
+
+  if (!eligible.length) {
+    const msg = includeGithub ? "No external or GitHub photos left to sync." : "No external proxy photos need syncing!";
+    if (statusEl) statusEl.textContent = msg;
+    return toast(msg, "info");
+  }
+
+  if (includeGithub && eligible.length > 50 && !confirm(`Migrate ${eligible.length} watches (including GitHub WebP photos) to Cloudinary?`)) {
+    return;
+  }
+
+  const urlCache = new Map();
+  const watchChanges = [];
+  let totalSynced = 0;
+  let totalFailed = 0;
+
+  for (let i = 0; i < eligible.length; i++) {
+    const w = eligible[i];
+    if (statusEl) statusEl.textContent = `Syncing ${i + 1}/${eligible.length} (${w.model || w.orderId || w.id})...`;
+    const photos = getWatchPhotos(w);
+    const res = await syncPhotosListToCloudinary(photos, state.settings, { includeGithub, urlCache });
+    totalSynced += res.syncedCount;
+    totalFailed += res.failedCount;
+    if (res.syncedCount > 0) {
+      const before = cloneDoc(w);
+      const after = {
+        ...cloneDoc(w),
+        photoUrl: res.photoUrl,
+        photos: res.photos,
+        photoBytes: { ...(w.photoBytes || {}), ...res.bytesByUrl }
+      };
+      watchChanges.push({ id: w.id, before, after });
+    }
+  }
+
+  if (watchChanges.length) {
+    await commitTrackedChange({
+      actionType: "Photo Sync",
+      summary: `Synced ${totalSynced} photo(s) across ${watchChanges.length} watch(es) to Cloudinary`,
+      watchChanges,
+      customDiffs: [
+        { field: "photos", label: "Cloudinary", before: includeGithub ? "External/GitHub" : "External", after: `${totalSynced} uploaded${totalFailed ? ` (${totalFailed} failed)` : ""}` }
+      ]
+    });
+  }
+
+  const doneMsg = `Done: ${totalSynced} photo(s) synced across ${watchChanges.length} watch(es)${totalFailed ? ` · ${totalFailed} failed` : ""}.`;
+  if (statusEl) statusEl.textContent = doneMsg;
+  renderCloudinaryUsageUI();
+  toast(doneMsg, totalSynced > 0 ? "success" : "info");
+}
+
+async function handleFetchDetailsForWatches(targetWatches, statusEl = null) {
+  const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+  if (!fetcherUrl) {
+    return toast("Set up Option 6B Apps Script URL in Import & Settings → Section 6 (or use Option 6A Bookmarklet).", "info");
+  }
+  if (!targetWatches.length) return;
+
+  const shouldCloudSync = isCloudinaryConfigured(state.settings);
+  const urlCache = new Map();
+  const detailCache = new Map();
+  const watchChanges = [];
+  let fetchedCount = 0;
+  let photosFound = 0;
+
+  for (let i = 0; i < targetWatches.length; i++) {
+    const w = targetWatches[i];
+    const key = String(w.orderId || w.proxyUrl || "").trim().toLowerCase();
+    if (!key) continue;
+    if (statusEl) statusEl.textContent = `Fetching ${i + 1}/${targetWatches.length} (${w.orderId || w.model})...`;
+
+    let info = detailCache.get(key);
+    if (info === undefined) {
+      try {
+        info = await fetchListingDetails(w.orderId, w.proxyUrl, fetcherUrl);
+        fetchedCount += 1;
+      } catch (err) {
+        console.warn("Fetch failed for", w.orderId, err);
+        info = null;
+      }
+      detailCache.set(key, info);
+    }
+    if (!info) continue;
+
+    const before = cloneDoc(w);
+    const after = cloneDoc(w);
+    let changed = false;
+
+    if (info.purchaseDate && info.purchaseDate !== after.purchaseDate) {
+      after.purchaseDate = info.purchaseDate;
+      changed = true;
+    }
+    if (info.title && info.title !== after.listingTitle) {
+      after.listingTitle = info.title;
+      changed = true;
+    }
+    if (!(after.model || "").trim() && info.model && after.orderGroupType !== "lot") {
+      after.model = info.model;
+      changed = true;
+    }
+    if (info.photos.length) {
+      photosFound += info.photos.length;
+      let nextPhotos = info.photos;
+      let nextBytes = { ...(after.photoBytes || {}) };
+      if (shouldCloudSync) {
+        const sRes = await syncPhotosListToCloudinary(info.photos, state.settings, { includeGithub: false, urlCache });
+        nextPhotos = sRes.photos;
+        nextBytes = { ...nextBytes, ...sRes.bytesByUrl };
+      }
+      after.photos = nextPhotos;
+      after.photoUrl = nextPhotos[0] || after.photoUrl;
+      after.photoBytes = nextBytes;
+      changed = true;
+    }
+
+    if (changed) watchChanges.push({ id: w.id, before, after });
+  }
+
+  if (watchChanges.length) {
+    await commitTrackedChange({
+      actionType: "Photo Sync",
+      summary: `Fetched Date, Model & photos for ${watchChanges.length} watch(es)`,
+      watchChanges,
+      customDiffs: [{ field: "photos", label: "Fetched", before: `${fetchedCount} listings`, after: `${photosFound} seller photos` }]
+    });
+  }
+
+  const msg = `Fetched ${fetchedCount}/${targetWatches.length} listing(s) · Updated ${watchChanges.length} watch(es) (${photosFound} photos).`;
+  if (statusEl) statusEl.textContent = msg;
+  toast(msg, watchChanges.length ? "success" : "info");
+}
+
+async function handleCleanDuplicateModels() {
+  const targets = state.watches.filter((w) => {
+    const m = String(w.model || "").trim().toLowerCase();
+    const o = String(w.orderId || "").trim().toLowerCase();
+    return Boolean(m && o && m === o);
+  });
+
+  if (!targets.length) return toast("No watches have a duplicated auction ID as their model name!", "info");
+  if (!confirm(`Clear duplicated auction ID from Model No. (and matching duplicate Cell Note) on ${targets.length} watch(es)?\n\nYou can undo this anytime with Ctrl+Z.`)) return;
+
+  const watchChanges = targets.map((w) => {
+    const before = cloneDoc(w);
+    const after = cloneDoc(w);
+    after.model = "";
+    const oid = String(after.orderId || "").trim().toLowerCase();
+    if (String(after.labelNotes || "").trim().toLowerCase() === oid) after.labelNotes = "";
+    if (String(after.cellNote || "").trim().toLowerCase() === oid) after.cellNote = "";
+    return { id: w.id, before, after };
+  });
+
+  await commitTrackedChange({
+    actionType: "Cleanup",
+    summary: `Cleared duplicated auction IDs from ${watchChanges.length} blank-model watch(es)`,
+    watchChanges
+  });
+  toast(`Cleaned ${watchChanges.length} watch(es) — blank models now show "+ Enter Model No.".`, "success");
 }
 
 // ==================== BAND & BEZEL VIEW ====================
@@ -1909,6 +2799,8 @@ function renderAll() {
   renderPartsView();
   renderLabelsView();
   renderAnalyticsView();
+  renderCloudinaryUsageUI();
+  if (state.activeTab === "history") renderHistoryView();
 }
 
 // ==================== WATCH ADD / EDIT MODAL ====================
@@ -1938,6 +2830,33 @@ function updateWatchPreviewPhoto(url) {
     img.classList.add("hidden");
     ph.classList.remove("hidden");
   }
+}
+
+function renderWatchModalPhotosStrip() {
+  const strip = $("wf-photos-strip");
+  const photos = [...new Set(state.watchModalPhotos.map((u) => String(u || "").trim()).filter(Boolean))];
+  state.watchModalPhotos = photos;
+  $("wf-photo-url").value = photos[0] || "";
+  updateWatchPreviewPhoto(photos[0] || "");
+  if (!strip) return;
+  if (!photos.length) {
+    strip.innerHTML = "";
+    return;
+  }
+  strip.innerHTML = photos
+    .map(
+      (u, idx) => `
+      <div class="wf-photo-tile ${idx === 0 ? "is-cover" : ""}">
+        <img src="${escHtml(getPhotoUrl(u, "thumb"))}" data-wf-photo-preview="${idx}" alt="Photo ${idx + 1}" title="${idx === 0 ? "Cover photo" : "Click to preview / set cover"}" />
+        <div class="wf-photo-tile-actions">
+          ${idx > 0 ? `<button type="button" class="wf-photo-mini-btn" data-wf-photo-cover="${idx}" title="Set as Cover">★</button>` : ""}
+          <button type="button" class="wf-photo-mini-btn" data-wf-photo-del="${idx}" title="Remove photo">×</button>
+        </div>
+        ${idx === 0 ? `<span class="wf-photo-cover-tag">Cover</span>` : ""}
+      </div>
+    `
+    )
+    .join("");
 }
 
 function readWatchFormValues() {
@@ -1994,11 +2913,13 @@ function openWatchModal(watchId = null, prefillBatchId = null) {
   state.selectedConditions.clear();
   state.selectedCustomColor = "";
   state.watchFormDirty = false;
+  state.watchModalPhotos = [];
+  state.watchModalPhotoBytes = {};
 
   if (watchId) {
     const w = state.watches.find((x) => x.id === watchId);
     if (!w) return;
-    $("watch-modal-title").textContent = `Edit Watch — ${w.model}`;
+    $("watch-modal-title").textContent = `Edit Watch — ${w.model || w.orderId || "(Blank Model)"}`;
     $("wf-id").value = w.id;
     $("wf-batch").value = w.batchId || "";
     $("wf-model").value = w.model || "";
@@ -2008,14 +2929,15 @@ function openWatchModal(watchId = null, prefillBatchId = null) {
     $("wf-status").value = w.lifecycleStatus || "In Stock";
     $("wf-proxy").value = w.proxyService || "";
     $("wf-proxy-url").value = w.proxyUrl || "";
-    $("wf-photo-url").value = w.photoUrl || "";
-    updateWatchPreviewPhoto(w.photoUrl || "");
+    state.watchModalPhotos = getWatchPhotos(w);
+    state.watchModalPhotoBytes = { ...(w.photoBytes || {}) };
+    renderWatchModalPhotosStrip();
 
     (w.conditions || []).forEach((c) => state.selectedConditions.add(c));
     state.selectedCustomColor = w.customColor || "";
     $("wf-location").value = w.location || "";
     $("wf-mod-note").value = w.modNote || "";
-    $("wf-label-notes").value = w.labelNotes || w.cellNote || "";
+    $("wf-label-notes").value = getCleanNoteBody(w);
 
     $("wf-fx").value = w.fxRate || "";
     $("wf-foreign-curr").value = w.foreignCurrency || "JPY";
@@ -2048,7 +2970,7 @@ function openWatchModal(watchId = null, prefillBatchId = null) {
     $("wf-fee-curr").value = "HKD";
     state.selectedConditions.add("Watch Only");
     state.selectedConditions.add("Used Condition");
-    updateWatchPreviewPhoto("");
+    renderWatchModalPhotosStrip();
     $("btn-delete-watch").classList.add("hidden");
   }
 
@@ -2104,12 +3026,22 @@ async function handleSaveWatch(e) {
   let lifecycleStatus = $("wf-status").value;
   if (salesPrice > 0 && lifecycleStatus !== "Sold") lifecycleStatus = "Sold";
 
+  const typedUrl = $("wf-photo-url").value.trim();
+  if (typedUrl && !state.watchModalPhotos.includes(typedUrl)) {
+    state.watchModalPhotos.unshift(typedUrl);
+  }
+  const photos = [...new Set(state.watchModalPhotos.map((u) => String(u || "").trim()).filter(Boolean))];
+  const photoUrl = photos[0] || "";
+  const photoBytes = { ...state.watchModalPhotoBytes };
+
   const labelNotes = $("wf-label-notes").value.trim();
   const orderId = $("wf-order-id").value.trim();
 
   const baseDoc = {
     batchId: $("wf-batch").value.trim().replace(/^#/, ""),
-    photoUrl: $("wf-photo-url").value.trim(),
+    photoUrl,
+    photos,
+    photoBytes,
     model: $("wf-model").value.trim(),
     orderId,
     itemGrade: $("wf-grade").value,
@@ -2147,10 +3079,19 @@ async function handleSaveWatch(e) {
 
   try {
     if (existingId) {
-      await updateDoc(doc(db, "watches", existingId), baseDoc);
-      const idx = state.watches.findIndex((w) => w.id === existingId);
-      if (idx >= 0) state.watches[idx] = { ...state.watches[idx], ...baseDoc };
-      toast(`Updated ${baseDoc.model}`, "success");
+      const existing = state.watches.find((w) => w.id === existingId);
+      const before = existing ? cloneDoc(existing) : null;
+      const after = {
+        ...(existing ? cloneDoc(existing) : { id: existingId }),
+        ...baseDoc,
+        photoBytes: { ...(existing?.photoBytes || {}), ...photoBytes }
+      };
+      await commitTrackedChange({
+        actionType: "Watch Add/Edit",
+        summary: `Edited ${after.model || after.orderId || "watch"}`,
+        watchChanges: [{ id: existingId, before, after }]
+      });
+      toast(`Updated ${after.model || after.orderId || "watch"}`, "success");
     } else {
       const lotCount = Math.max(1, parseInt($("wf-lot-count").value || "1", 10) || 1);
       const lotMode = $("wf-lot-mode").value || "package";
@@ -2158,11 +3099,10 @@ async function handleSaveWatch(e) {
       const maxSort = Math.max(0, ...state.watches.map((w) => Number(w.sortOrder) || 0));
       const pkgId = lotCount > 1 && lotMode === "package" ? `pkg_${baseDoc.batchId || "x"}_${Date.now()}` : "";
 
-      const batch = writeBatch(db);
       const created = [];
       for (let i = 0; i < lotCount; i++) {
         const id = `w_${Date.now()}_${i}`;
-        const modelName = i === 0 ? baseDoc.model : extraModels[i - 1] || `${baseDoc.model} (#${i + 1})`;
+        const modelName = i === 0 ? baseDoc.model : extraModels[i - 1] || (baseDoc.model ? `${baseDoc.model} (#${i + 1})` : "");
         let itemDoc;
 
         if (lotCount > 1 && lotMode === "package") {
@@ -2176,6 +3116,8 @@ async function handleSaveWatch(e) {
                   sortOrder: maxSort + i + 1,
                   model: modelName,
                   photoUrl: "",
+                  photos: [],
+                  photoBytes: {},
                   packageId: pkgId,
                   packageRole: "member",
                   packageSize: lotCount,
@@ -2195,6 +3137,9 @@ async function handleSaveWatch(e) {
             id,
             sortOrder: maxSort + i + 1,
             model: modelName,
+            photos: [...photos],
+            photoUrl,
+            photoBytes: { ...photoBytes },
             foreignPrice: round2(baseDoc.foreignPrice / lotCount),
             unitPriceHKD: round2(baseDoc.unitPriceHKD / lotCount),
             serviceFee: round2(baseDoc.serviceFee / lotCount),
@@ -2207,25 +3152,28 @@ async function handleSaveWatch(e) {
         } else {
           itemDoc = { ...baseDoc, id, sortOrder: maxSort + 1 };
         }
-
-        batch.set(doc(db, "watches", id), itemDoc);
         created.push(itemDoc);
       }
-      await batch.commit();
-      state.watches.push(...created);
+
+      await commitTrackedChange({
+        actionType: "Watch Add/Edit",
+        summary:
+          lotCount > 1
+            ? `Added ${lotCount} watches (${lotMode === "package" ? "Lump-Sum Package" : "split cost"})`
+            : `Added ${baseDoc.model || baseDoc.orderId || "watch"}`,
+        watchChanges: created.map((docItem) => ({ id: docItem.id, before: null, after: docItem }))
+      });
       toast(
         lotCount > 1
           ? lotMode === "package"
             ? `Added Lump-Sum Package (${lotCount} watches)!`
             : `Added ${lotCount} watches (split cost)!`
-          : `Added ${baseDoc.model}`,
+          : `Added ${baseDoc.model || baseDoc.orderId || "watch"}`,
         "success"
       );
     }
 
     closeModal("watch-modal", true);
-    refreshDynamicFilterOptions();
-    renderAll();
   } catch (err) {
     toast(`Save failed: ${err.message}`, "error");
   }
@@ -2235,16 +3183,17 @@ async function handleDeleteWatch() {
   const id = $("wf-id").value;
   if (!id) return;
   const w = state.watches.find((x) => x.id === id);
-  if (!confirm(`Delete ${w?.model || "this watch"} permanently?`)) return;
+  if (!w) return;
+  if (!confirm(`Delete ${w.model || w.orderId || "this watch"} permanently?`)) return;
 
   try {
-    await deleteDoc(doc(db, "watches", id));
-    state.watches = state.watches.filter((x) => x.id !== id);
-    state.labelQueue = state.labelQueue.filter((x) => x !== id);
+    await commitTrackedChange({
+      actionType: "Watch Delete",
+      summary: `Deleted ${w.model || w.orderId || "watch"}`,
+      watchChanges: [{ id, before: cloneDoc(w), after: null }]
+    });
     closeModal("watch-modal", true);
-    refreshDynamicFilterOptions();
-    renderAll();
-    toast("Watch deleted.");
+    toast("Watch deleted (Ctrl+Z to undo).");
   } catch (err) {
     toast(`Delete failed: ${err.message}`, "error");
   }
@@ -2255,7 +3204,7 @@ function openSellModal(watchId) {
   const w = state.watches.find((x) => x.id === watchId);
   if (!w) return;
   $("sf-watch-id").value = w.id;
-  $("sf-summary").innerHTML = `<strong>${escHtml(w.model)}</strong> · Batch #${escHtml(w.batchId || "—")} · Total Cost: <strong class="mono">${formatHKD(w.totalCost)}</strong>`;
+  $("sf-summary").innerHTML = `<strong>${escHtml(w.model || w.orderId || "(Blank Model)")}</strong> · Batch #${escHtml(w.batchId || "—")} · Total Cost: <strong class="mono">${formatHKD(w.totalCost)}</strong>`;
   $("sf-price").value = "";
   $("sf-date").value = todayISO();
   $("sf-channel").value = "Carousell";
@@ -2288,11 +3237,15 @@ async function handleConfirmSell(e) {
   };
 
   try {
-    await updateDoc(doc(db, "watches", id), patch);
-    Object.assign(w, patch);
+    const before = cloneDoc(w);
+    const after = { ...cloneDoc(w), ...patch };
+    await commitTrackedChange({
+      actionType: "Status Change",
+      summary: `Sold ${w.model || w.orderId || "watch"} for ${formatHKD(salesPrice)}`,
+      watchChanges: [{ id, before, after }]
+    });
     closeModal("sell-modal", true);
-    renderAll();
-    toast(`Sold ${w.model} for ${formatHKD(salesPrice)} (${netProfit >= 0 ? "+" : ""}${formatHKD(netProfit)})`, "success");
+    toast(`Sold ${w.model || w.orderId || "watch"} for ${formatHKD(salesPrice)} (${netProfit >= 0 ? "+" : ""}${formatHKD(netProfit)})`, "success");
   } catch (err) {
     toast(`Failed to update sale: ${err.message}`, "error");
   }
@@ -2327,19 +3280,24 @@ async function handleApplyBatchSplit(e) {
 
   const share = round2(total / items.length);
   try {
-    const batch = writeBatch(db);
-    items.forEach((w) => {
+    const watchChanges = items.map((w) => {
+      const before = cloneDoc(w);
       const oldIntl = Number(w.intlShipping) || 0;
       const newTotal = round2((Number(w.totalCost) || 0) - oldIntl + share);
-      const patch = { intlShipping: share, totalCost: newTotal, manualTotalCost: newTotal };
-      if (w.lifecycleStatus === "Sold") patch.netProfit = round2((Number(w.salesPrice) || 0) - newTotal);
-      else if (newStatus) patch.lifecycleStatus = newStatus;
-      batch.update(doc(db, "watches", w.id), patch);
-      Object.assign(w, patch);
+      const after = { ...cloneDoc(w), intlShipping: share, totalCost: newTotal, manualTotalCost: newTotal };
+      if (w.lifecycleStatus === "Sold") after.netProfit = round2((Number(w.salesPrice) || 0) - newTotal);
+      else if (newStatus) after.lifecycleStatus = newStatus;
+      return { id: w.id, before, after };
     });
-    await batch.commit();
+    await commitTrackedChange({
+      actionType: "Batch Ship Split",
+      summary: `Split ${formatHKD(total)} intl shipping across ${items.length} entries in Batch #${b}`,
+      watchChanges,
+      customDiffs: [
+        { field: "intlShipping", label: `Batch #${b}`, before: `${items.length} entries`, after: `${formatHKD(share)} each${newStatus ? ` · ${newStatus}` : ""}` }
+      ]
+    });
     closeModal("batch-split-modal", true);
-    renderAll();
     toast(`Split ${formatHKD(total)} across ${items.length} entries in Batch #${b} (${formatHKD(share)} each).`, "success");
   } catch (err) {
     toast(`Batch split failed: ${err.message}`, "error");
@@ -2416,27 +3374,33 @@ async function handleSavePart(e) {
 
   try {
     if (id) {
-      await updateDoc(doc(db, "parts", id), payload);
-      const idx = state.parts.findIndex((x) => x.id === id);
-      if (idx >= 0) state.parts[idx] = { ...state.parts[idx], ...payload };
+      const existing = state.parts.find((x) => x.id === id);
+      const before = existing ? cloneDoc(existing) : null;
+      const after = { ...(existing ? cloneDoc(existing) : { id }), ...payload };
+      await commitTrackedChange({
+        actionType: "Watch Add/Edit",
+        summary: `Updated part ${payload.name || id}`,
+        partChanges: [{ id, before, after }]
+      });
       toast("Part updated.", "success");
     } else {
       const newId = `bb_${Date.now()}`;
       const maxSort = Math.max(0, ...state.parts.map((x) => Number(x.sortOrder) || 0));
       const fullDoc = { id: newId, sortOrder: maxSort + 1, ...payload };
-      await setDoc(doc(db, "parts", newId), fullDoc);
-      state.parts.push(fullDoc);
+      await commitTrackedChange({
+        actionType: "Watch Add/Edit",
+        summary: `Added part ${payload.name || newId}`,
+        partChanges: [{ id: newId, before: null, after: fullDoc }]
+      });
       toast("Part added.", "success");
     }
     closeModal("part-modal", true);
-    refreshDynamicFilterOptions();
-    renderAll();
   } catch (err) {
     toast(`Save failed: ${err.message}`, "error");
   }
 }
 
-// ==================== HOVER PREVIEW & LIGHTBOX ====================
+// ==================== HOVER PREVIEW & MULTI-PHOTO GALLERY LIGHTBOX ====================
 function showHoverPreview(imgEl, clientX, clientY) {
   if (window.innerWidth < 768) return;
   const full = imgEl.dataset.full || imgEl.src;
@@ -2454,14 +3418,171 @@ function hideAllHoverCards() {
   $("cost-hover-card").classList.add("hidden");
 }
 
+function openWatchGallery(watchId, startIdx = 0) {
+  const w = state.watches.find((x) => x.id === watchId);
+  if (!w) return;
+  const photos = getWatchPhotos(w);
+  state.lightboxState = {
+    watchId: w.id,
+    photos,
+    index: photos.length ? Math.max(0, Math.min(startIdx, photos.length - 1)) : 0,
+    title: w.model || w.orderId || "(Blank Model)",
+    sub: `#${w.batchId || "—"} · ${formatHKD(w.totalCost)}`
+  };
+  $("lightbox-status").textContent = "";
+  hideAllHoverCards();
+  renderLightbox();
+  $("lightbox").classList.remove("hidden");
+}
+
 function openLightbox(src, title, sub) {
   if (!src) return;
+  state.lightboxState = {
+    watchId: null,
+    photos: [src],
+    index: 0,
+    title: title || "",
+    sub: sub || ""
+  };
+  $("lightbox-status").textContent = "";
   hideAllHoverCards();
-  $("lightbox-img").src = src;
-  $("lightbox-title").textContent = title || "";
-  $("lightbox-sub").textContent = sub || "";
-  $("lightbox-open-raw").href = src;
+  renderLightbox();
   $("lightbox").classList.remove("hidden");
+}
+
+function stepLightbox(delta) {
+  const lb = state.lightboxState;
+  if (!lb.photos.length || lb.photos.length <= 1) return;
+  lb.index = (lb.index + delta + lb.photos.length) % lb.photos.length;
+  renderLightbox();
+}
+
+function renderLightbox() {
+  const lb = state.lightboxState;
+  let w = null;
+  if (lb.watchId) {
+    w = state.watches.find((x) => x.id === lb.watchId);
+    if (!w) {
+      $("lightbox").classList.add("hidden");
+      return;
+    }
+    lb.photos = getWatchPhotos(w);
+    lb.title = w.model || w.orderId || "(Blank Model)";
+    lb.sub = `#${w.batchId || "—"} · ${formatHKD(w.totalCost)}`;
+    if (lb.index >= lb.photos.length) lb.index = Math.max(0, lb.photos.length - 1);
+  }
+
+  const count = lb.photos.length;
+  const hasMulti = count > 1;
+  const img = $("lightbox-img");
+  const raw = $("lightbox-open-raw");
+  const counter = $("lightbox-counter");
+  const thumbs = $("lightbox-thumbs");
+  const actions = $("lightbox-gallery-actions");
+
+  $("lightbox-title").textContent = lb.title || "";
+  $("lightbox-sub").textContent = lb.sub || "";
+
+  if (count === 0) {
+    img.src = "";
+    img.classList.add("hidden");
+    raw.classList.add("hidden");
+    counter.classList.add("hidden");
+    $("lightbox-prev").classList.add("hidden");
+    $("lightbox-next").classList.add("hidden");
+    thumbs.classList.add("hidden");
+    thumbs.innerHTML = "";
+    $("lightbox-set-cover").disabled = true;
+    $("lightbox-del-photo").disabled = true;
+    if (lb.watchId && !$("lightbox-status").textContent) {
+      $("lightbox-status").textContent = "No photos yet — upload, paste (Ctrl+V), or fetch from link below.";
+    }
+  } else {
+    const curUrl = lb.photos[lb.index];
+    img.src = getPhotoUrl(curUrl, "full");
+    img.classList.remove("hidden");
+    raw.href = curUrl;
+    raw.classList.remove("hidden");
+    $("lightbox-prev").classList.toggle("hidden", !hasMulti);
+    $("lightbox-next").classList.toggle("hidden", !hasMulti);
+    counter.classList.toggle("hidden", !hasMulti);
+    if (hasMulti) counter.textContent = `${lb.index + 1} / ${count}`;
+    thumbs.classList.toggle("hidden", !hasMulti);
+    thumbs.innerHTML = hasMulti
+      ? lb.photos
+          .map(
+            (u, i) =>
+              `<img class="lightbox-thumb ${i === lb.index ? "active" : ""}" data-lb-idx="${i}" src="${escHtml(getPhotoUrl(u, "thumb"))}" alt="Photo ${i + 1}" />`
+          )
+          .join("")
+      : "";
+    $("lightbox-set-cover").disabled = lb.index === 0;
+    $("lightbox-del-photo").disabled = false;
+  }
+
+  actions.classList.toggle("hidden", !lb.watchId);
+}
+
+// ==================== HISTORY (CHANGE LOG & BACKUP / RESTORE) ====================
+function renderHistoryView() {
+  const meta = $("backup-summary-meta");
+  if (meta) {
+    meta.textContent = `${state.watches.length} watches · ${state.parts.length} B&B · ${state.changeLogs.length} logs`;
+  }
+
+  const typeFilter = (state.logFilters.type || "").trim();
+  const q = (state.logFilters.search || "").trim().toLowerCase();
+  const filtered = state.changeLogs.filter((log) => {
+    if (typeFilter && log.actionType !== typeFilter) return false;
+    if (q) {
+      const diffTxt = (log.diffs || []).map((d) => `${d.label || ""} ${d.before || ""} ${d.after || ""}`).join(" ");
+      const hay = `${log.actionType || ""} ${log.summary || ""} ${diffTxt}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  $("log-count-meta").textContent = `Showing ${filtered.length} of ${state.changeLogs.length}`;
+  const list = $("log-list");
+  if (!filtered.length) {
+    list.innerHTML = `<div style="padding:22px; text-align:center; color:var(--ink-muted); font-size:12.5px;">${state.changeLogs.length ? "No logs match your current filter." : "No recorded changes yet — edits, status flips, imports, and photo syncs will appear here."}</div>`;
+    return;
+  }
+
+  list.innerHTML = filtered
+    .map((log) => {
+      const dt = log.timestamp ? new Date(log.timestamp) : null;
+      const tsLabel =
+        dt && !Number.isNaN(dt.getTime())
+          ? dt.toLocaleString("en-HK", { year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" })
+          : "";
+      const diffsHTML = (log.diffs || [])
+        .slice(0, 8)
+        .map(
+          (d) =>
+            `<span class="diff-pill"><strong>${escHtml(d.label || d.field || "")}</strong>: <span class="diff-old">${escHtml(d.before ?? "—")}</span> → <span class="diff-new">${escHtml(d.after ?? "—")}</span></span>`
+        )
+        .join("");
+
+      return `
+        <div class="changelog-item">
+          <div class="changelog-head">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span class="chip chip-blue" style="font-size:10px;">${escHtml(log.actionType || "Edit")}</span>
+              <span class="mono" style="font-size:11px; color:var(--ink-muted);">${escHtml(tsLabel)}</span>
+            </div>
+            ${
+              log.canRevert && Array.isArray(log.beforeDocs) && log.beforeDocs.length
+                ? `<button type="button" class="btn btn-xs" data-revert-log="${escHtml(log.id)}">↩ Revert</button>`
+                : ""
+            }
+          </div>
+          <div class="changelog-summary">${escHtml(log.summary || "")}</div>
+          ${diffsHTML ? `<div class="changelog-diffs">${diffsHTML}</div>` : ""}
+        </div>
+      `;
+    })
+    .join("");
 }
 
 function checkDeepLinkHash() {
@@ -2471,7 +3592,7 @@ function checkDeepLinkHash() {
 
 function switchTab(tabName) {
   state.activeTab = tabName;
-  ["watches", "parts", "labels", "analytics", "settings"].forEach((t) => {
+  ["watches", "parts", "labels", "analytics", "history", "settings"].forEach((t) => {
     $(`view-${t}`).classList.toggle("hidden", t !== tabName);
   });
   document.querySelectorAll("[data-tab]").forEach((btn) => {
@@ -2479,6 +3600,99 @@ function switchTab(tabName) {
   });
   if (tabName === "labels") renderLabelsView();
   if (tabName === "analytics") renderAnalyticsView();
+  if (tabName === "history") renderHistoryView();
+  if (tabName === "settings") renderCloudinaryUsageUI();
+}
+
+// ==================== GALLERY, BACKUP & CLIPBOARD HELPERS ====================
+async function appendPhotosToWatch(watchId, rawUrls = [], rawBytes = {}, actionLabel = "Added photos", extraPatch = {}) {
+  const w = state.watches.find((x) => x.id === watchId);
+  if (!w) return 0;
+
+  let urls = [...new Set((rawUrls || []).map((u) => upgradeYahooPhotoUrl(String(u || "").trim())).filter(Boolean))];
+  const bytesMap = { ...(rawBytes || {}) };
+
+  const shouldCloudSync = isCloudinaryConfigured(state.settings) && urls.some((u) => isExternalPhotoUrl(u));
+  if (shouldCloudSync) {
+    try {
+      const sRes = await syncPhotosListToCloudinary(urls, state.settings, { includeGithub: false });
+      urls = sRes.photos;
+      Object.assign(bytesMap, sRes.bytesByUrl || {});
+    } catch (err) {
+      console.warn("Auto Cloudinary sync skipped:", err);
+    }
+  }
+
+  const existing = getWatchPhotos(w);
+  const merged = [...new Set([...existing, ...urls])];
+  const addedCount = merged.length - existing.length;
+  const hasExtra = extraPatch && Object.keys(extraPatch).length > 0;
+  if (!addedCount && !hasExtra) return 0;
+
+  const before = cloneDoc(w);
+  const after = {
+    ...cloneDoc(w),
+    ...extraPatch,
+    photos: merged,
+    photoUrl: merged[0] || "",
+    photoBytes: { ...(w.photoBytes || {}), ...bytesMap }
+  };
+
+  await commitTrackedChange({
+    actionType: "Photo Sync",
+    summary: `${actionLabel} (${w.model || w.orderId || "watch"}: ${merged.length} photo${merged.length === 1 ? "" : "s"})`,
+    watchChanges: [{ id: w.id, before, after }],
+    customDiffs: [{ field: "photos", label: "Gallery", before: `${existing.length} photo(s)`, after: `${merged.length} photo(s)` }]
+  });
+  if (state.lightboxState.watchId === watchId && !$("lightbox").classList.contains("hidden")) {
+    state.lightboxState.index = addedCount > 0 ? existing.length : state.lightboxState.index;
+    renderLightbox();
+  }
+  return addedCount;
+}
+
+function downloadFullBackup(prefix = "watch-list-backup") {
+  const payload = buildFullBackupPayload({
+    watches: state.watches,
+    parts: state.parts,
+    settings: state.settings,
+    changeLogs: state.changeLogs
+  });
+  exportToJSON(payload, `${prefix}-${todayISO()}.json`);
+  return payload;
+}
+
+async function applyClipToWatchModal(clip) {
+  let applied = 0;
+  if (clip.purchaseDate && (!$("wf-date").value || $("wf-date").value === todayISO())) {
+    $("wf-date").value = clip.purchaseDate;
+    applied += 1;
+  }
+  if (clip.model && !$("wf-model").value.trim()) {
+    $("wf-model").value = clip.model;
+    applied += 1;
+  }
+  if (clip.orderId && !$("wf-order-id").value.trim()) {
+    $("wf-order-id").value = clip.orderId;
+    applied += 1;
+  }
+
+  let photos = [...new Set((clip.photos || []).map((u) => upgradeYahooPhotoUrl(String(u || "").trim())).filter(Boolean))];
+  if (photos.length) {
+    if (isCloudinaryConfigured(state.settings) && photos.some((u) => isExternalPhotoUrl(u))) {
+      $("wf-upload-status").textContent = `Syncing ${photos.length} photo(s) to Cloudinary...`;
+      const sRes = await syncPhotosListToCloudinary(photos, state.settings, { includeGithub: false });
+      photos = sRes.photos;
+      Object.assign(state.watchModalPhotoBytes, sRes.bytesByUrl || {});
+    }
+    const prevLen = state.watchModalPhotos.length;
+    state.watchModalPhotos = [...new Set([...state.watchModalPhotos, ...photos])];
+    renderWatchModalPhotosStrip();
+    applied += state.watchModalPhotos.length - prevLen;
+    $("wf-upload-status").textContent = `Added ${photos.length} photo(s)${clip.purchaseDate ? ` · Date ${clip.purchaseDate}` : ""}${clip.model ? ` · ${clip.model}` : ""}!`;
+  }
+  state.watchFormDirty = true;
+  return applied;
 }
 
 // ==================== EVENT WIRING ====================
@@ -2487,9 +3701,14 @@ function wireEvents() {
   $("btn-signout").addEventListener("click", () => signOut(auth));
   $("btn-theme-toggle").addEventListener("click", toggleTheme);
 
+  // Topbar Undo / Redo
+  $("btn-undo").addEventListener("click", performUndo);
+  $("btn-redo").addEventListener("click", performRedo);
+
   // Unlock search inputs ONLY when user intentionally interacts (blocks password manager autofill!)
-  ["wl-search", "parts-search"].forEach((id) => {
+  ["wl-search", "parts-search", "log-search"].forEach((id) => {
     const el = $(id);
+    if (!el) return;
     const unlock = () => el.removeAttribute("readonly");
     el.addEventListener("pointerdown", unlock);
     el.addEventListener("focus", unlock);
@@ -2599,8 +3818,33 @@ function wireEvents() {
     renderWatchesView();
   });
 
-  // Delegated clicks on Watch List (Batch actions, pagination, inline editing, note popover, chips popover)
+  // Delegated clicks on Watch List (Row Checkbox Shift+Click, Gallery, Batch actions, pagination, inline editing, popovers)
   $("view-watches").addEventListener("click", (e) => {
+    const rowCb = e.target.closest(".row-select-cb");
+    if (rowCb) {
+      const id = rowCb.dataset.rowSelect;
+      const shouldSelect = rowCb.checked;
+      if (e.shiftKey && state.lastCheckedWatchId && state.lastCheckedWatchId !== id) {
+        const allCbs = [...document.querySelectorAll("#wl-tbody .row-select-cb")];
+        const idxA = allCbs.findIndex((cb) => cb.dataset.rowSelect === state.lastCheckedWatchId);
+        const idxB = allCbs.findIndex((cb) => cb.dataset.rowSelect === id);
+        if (idxA >= 0 && idxB >= 0) {
+          const [start, end] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+          for (let i = start; i <= end; i++) {
+            const rid = allCbs[i].dataset.rowSelect;
+            if (shouldSelect) state.selectedWatchIds.add(rid);
+            else state.selectedWatchIds.delete(rid);
+          }
+        }
+      } else {
+        if (shouldSelect) state.selectedWatchIds.add(id);
+        else state.selectedWatchIds.delete(id);
+      }
+      state.lastCheckedWatchId = id;
+      updateSelectionUI();
+      return;
+    }
+
     const toggleBatch = e.target.closest("[data-toggle-batch]");
     if (toggleBatch) {
       const b = toggleBatch.dataset.toggleBatch;
@@ -2662,17 +3906,38 @@ function wireEvents() {
       return;
     }
 
-    const thumb = e.target.closest(".watch-thumb");
-    if (thumb) return openLightbox(thumb.dataset.full || thumb.src, thumb.dataset.caption, thumb.dataset.sub);
-
-    const cardMedia = e.target.closest("[data-lightbox-src]");
-    if (cardMedia && cardMedia.dataset.lightboxSrc) {
-      return openLightbox(cardMedia.dataset.lightboxSrc, cardMedia.dataset.caption, cardMedia.dataset.sub);
+    const galleryTrigger = e.target.closest("[data-gallery-watch]");
+    if (galleryTrigger) {
+      return openWatchGallery(galleryTrigger.dataset.galleryWatch, 0);
     }
   });
 
-  // Delegated changes on Watch List (inline Status dropdown + Top/Bottom Page Size selector)
+  // Delegated changes on Watch List (Select All, Per-Batch Checkbox, inline Status dropdown, Page Size selector)
   $("view-watches").addEventListener("change", async (e) => {
+    const master = e.target.closest("#wl-select-all");
+    if (master) {
+      document.querySelectorAll("#wl-tbody .row-select-cb").forEach((cb) => {
+        const id = cb.dataset.rowSelect;
+        if (master.checked) state.selectedWatchIds.add(id);
+        else state.selectedWatchIds.delete(id);
+      });
+      updateSelectionUI();
+      return;
+    }
+
+    const batchCb = e.target.closest(".batch-select-cb");
+    if (batchCb) {
+      const b = batchCb.dataset.batchSelect;
+      state.watches
+        .filter((w) => (String(w.batchId || "Unassigned").trim() || "Unassigned") === b)
+        .forEach((w) => {
+          if (batchCb.checked) state.selectedWatchIds.add(w.id);
+          else state.selectedWatchIds.delete(w.id);
+        });
+      updateSelectionUI();
+      return;
+    }
+
     const sizeSel = e.target.closest("[data-page-size-select]");
     if (sizeSel) {
       const val = sizeSel.value === "all" ? "all" : Number(sizeSel.value);
@@ -2694,15 +3959,121 @@ function wireEvents() {
       sel.value = w.lifecycleStatus || "In Stock";
       return openSellModal(id);
     }
+    if (newStatus === w.lifecycleStatus) return;
     try {
-      await updateDoc(doc(db, "watches", id), { lifecycleStatus: newStatus });
-      w.lifecycleStatus = newStatus;
-      renderWatchesView();
-      toast(`${w.model} → ${newStatus}`, "success");
+      const before = cloneDoc(w);
+      const after = { ...cloneDoc(w), lifecycleStatus: newStatus };
+      await commitTrackedChange({
+        actionType: "Status Change",
+        summary: `${w.model || w.orderId || "Watch"} → ${newStatus}`,
+        watchChanges: [{ id, before, after }]
+      });
+      toast(`${w.model || w.orderId || "Watch"} → ${newStatus}`, "success");
     } catch (err) {
+      sel.value = w.lifecycleStatus || "In Stock";
       toast(`Status update failed: ${err.message}`, "error");
     }
   });
+
+  // Floating Bulk Action Bar
+  $("btn-bulk-clear-sel").addEventListener("click", () => {
+    state.selectedWatchIds.clear();
+    state.lastCheckedWatchId = null;
+    updateSelectionUI();
+  });
+  $("btn-bulk-apply-status").addEventListener("click", async () => {
+    const newStatus = $("bulk-quick-status").value;
+    const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id) && w.lifecycleStatus !== newStatus);
+    if (!targets.length) return toast(`Selected watches are already "${newStatus}".`, "info");
+    if (newStatus === "Sold" && targets.some((w) => !Number(w.salesPrice))) {
+      if (!confirm(`Some selected watches don't have a Sales Price yet. Still flip ${targets.length} watch(es) to "Sold"?`)) return;
+    }
+    try {
+      const watchChanges = targets.map((w) => {
+        const before = cloneDoc(w);
+        const after = { ...cloneDoc(w), lifecycleStatus: newStatus };
+        if (newStatus === "Sold") {
+          after.netProfit = round2((Number(after.salesPrice) || 0) - (Number(after.totalCost) || 0));
+        }
+        return { id: w.id, before, after };
+      });
+      await commitTrackedChange({
+        actionType: "Status Change",
+        summary: `Bulk status → ${newStatus} (${watchChanges.length} watch${watchChanges.length === 1 ? "" : "es"})`,
+        watchChanges,
+        customDiffs: [{ field: "lifecycleStatus", label: "Status", before: `${watchChanges.length} watches`, after: newStatus }]
+      });
+      toast(`Updated ${watchChanges.length} watch(es) → ${newStatus}.`, "success");
+    } catch (err) {
+      toast(`Bulk status update failed: ${err.message}`, "error");
+    }
+  });
+  $("btn-open-bulk-edit").addEventListener("click", openBulkEditModal);
+  $("btn-bulk-labels").addEventListener("click", () => {
+    const ids = [...state.selectedWatchIds];
+    if (!ids.length) return;
+    const set = new Set(state.labelQueue);
+    ids.forEach((id) => set.add(id));
+    state.labelQueue = [...set];
+    renderLabelsView();
+    switchTab("labels");
+    toast(`Added ${ids.length} selected watch(es) to Print Labels.`, "success");
+  });
+  $("btn-bulk-fetch-details").addEventListener("click", () => {
+    const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
+    handleFetchDetailsForWatches(targets);
+  });
+  $("btn-bulk-sync-photos").addEventListener("click", () => {
+    const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
+    handleSyncPhotosToCloudinary(targets, false);
+  });
+  $("btn-bulk-delete").addEventListener("click", async () => {
+    const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
+    if (!targets.length) return;
+    if (!confirm(`Delete ${targets.length} selected watch(es)?\n\nYou can undo this with Ctrl+Z.`)) return;
+    try {
+      await commitTrackedChange({
+        actionType: "Watch Delete",
+        summary: `Deleted ${targets.length} selected watch(es)`,
+        watchChanges: targets.map((w) => ({ id: w.id, before: cloneDoc(w), after: null }))
+      });
+      state.selectedWatchIds.clear();
+      state.lastCheckedWatchId = null;
+      updateSelectionUI();
+      toast(`Deleted ${targets.length} watch(es) (Ctrl+Z to undo).`, "info");
+    } catch (err) {
+      toast(`Bulk delete failed: ${err.message}`, "error");
+    }
+  });
+
+  // Bulk Edit Modal
+  $("be-cond-picker").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cond-tag]");
+    if (!btn) return;
+    const tag = btn.dataset.condTag;
+    if (state.beSelectedConditions.has(tag)) state.beSelectedConditions.delete(tag);
+    else state.beSelectedConditions.add(tag);
+    btn.classList.toggle("selected", state.beSelectedConditions.has(tag));
+    $("be-chk-conds").checked = true;
+  });
+  $("be-color-picker").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-color-hex]");
+    if (!btn) return;
+    state.beSelectedColor = btn.dataset.colorHex;
+    document.querySelectorAll("#be-color-picker [data-color-hex]").forEach((b) => {
+      b.classList.toggle("selected", b.dataset.colorHex.toLowerCase() === state.beSelectedColor.toLowerCase());
+    });
+    $("be-chk-color").checked = true;
+  });
+  const autoCheckBulkEditRow = (e) => {
+    if (e.target.closest(".be-check-label")) return;
+    const row = e.target.closest(".be-field-row");
+    const chk = row?.querySelector('.be-check-label input[type="checkbox"]');
+    if (chk) chk.checked = true;
+  };
+  $("bulk-edit-form").addEventListener("input", autoCheckBulkEditRow);
+  $("bulk-edit-form").addEventListener("change", autoCheckBulkEditRow);
+  $("bulk-edit-form").addEventListener("submit", handleApplyBulkEdit);
 
   // Inline Chip Popover
   $("chip-popover-list").addEventListener("click", (e) => {
@@ -2720,11 +4091,13 @@ function wireEvents() {
     if (!w) return;
     const conditions = [...state.popoverConditions];
     try {
-      await updateDoc(doc(db, "watches", id), { conditions });
-      w.conditions = conditions;
+      await commitTrackedChange({
+        actionType: "Inline Edit",
+        summary: `Updated condition chips for ${w.model || w.orderId || "watch"}`,
+        watchChanges: [{ id, before: cloneDoc(w), after: { ...cloneDoc(w), conditions } }]
+      });
       $("chip-popover").classList.add("hidden");
-      renderWatchesView();
-      toast(`Updated condition chips for ${w.model}`, "success");
+      toast(`Updated condition chips for ${w.model || w.orderId || "watch"}`, "success");
     } catch (err) {
       toast(`Failed to save chips: ${err.message}`, "error");
     }
@@ -2740,11 +4113,13 @@ function wireEvents() {
     const labelNotes = $("np-notes").value.trim();
     const cellNote = [orderId, labelNotes].filter(Boolean).join("\n");
     try {
-      await updateDoc(doc(db, "watches", id), { orderId, labelNotes, cellNote });
-      Object.assign(w, { orderId, labelNotes, cellNote });
+      await commitTrackedChange({
+        actionType: "Inline Edit",
+        summary: `Updated notes for ${w.model || orderId || "watch"}`,
+        watchChanges: [{ id, before: cloneDoc(w), after: { ...cloneDoc(w), orderId, labelNotes, cellNote } }]
+      });
       $("note-popover").classList.add("hidden");
-      renderWatchesView();
-      toast(`Saved note for ${w.model}`, "success");
+      toast(`Saved note for ${w.model || orderId || "watch"}`, "success");
     } catch (err) {
       toast(`Failed to save note: ${err.message}`, "error");
     }
@@ -2766,11 +4141,13 @@ function wireEvents() {
       netProfit: calc.netProfit
     };
     try {
-      await updateDoc(doc(db, "watches", id), patch);
-      Object.assign(w, patch);
+      await commitTrackedChange({
+        actionType: "Inline Edit",
+        summary: `Updated cost breakdown for ${w.model || w.orderId || "watch"}`,
+        watchChanges: [{ id, before: cloneDoc(w), after: { ...cloneDoc(w), ...patch } }]
+      });
       $("cost-popover").classList.add("hidden");
-      renderWatchesView();
-      toast(`Saved cost breakdown for ${w.model}`, "success");
+      toast(`Saved cost breakdown for ${w.model || w.orderId || "watch"}`, "success");
     } catch (err) {
       toast(`Failed to save costs: ${err.message}`, "error");
     }
@@ -2842,18 +4219,228 @@ function wireEvents() {
     $("wl-tbody").querySelectorAll("tr.og-group-hover").forEach((el) => el.classList.remove("og-group-hover"));
   });
 
-  // Lightbox & Escape
+  // Multi-Photo Gallery Lightbox & Global Keyboard Shortcuts
   $("lightbox-close").addEventListener("click", () => $("lightbox").classList.add("hidden"));
   $("lightbox").addEventListener("click", (e) => {
     if (e.target === $("lightbox")) $("lightbox").classList.add("hidden");
   });
+  $("lightbox-prev").addEventListener("click", () => stepLightbox(-1));
+  $("lightbox-next").addEventListener("click", () => stepLightbox(1));
+  $("lightbox-thumbs").addEventListener("click", (e) => {
+    const thumb = e.target.closest("[data-lb-idx]");
+    if (!thumb) return;
+    state.lightboxState.index = Number(thumb.dataset.lbIdx) || 0;
+    renderLightbox();
+  });
+  $("lightbox-set-cover").addEventListener("click", async () => {
+    const lb = state.lightboxState;
+    if (!lb.watchId || lb.index <= 0) return;
+    const w = state.watches.find((x) => x.id === lb.watchId);
+    if (!w) return;
+    const photos = getWatchPhotos(w);
+    if (lb.index >= photos.length) return;
+    const [picked] = photos.splice(lb.index, 1);
+    photos.unshift(picked);
+    try {
+      await commitTrackedChange({
+        actionType: "Photo Sync",
+        summary: `Set cover photo for ${w.model || w.orderId || "watch"}`,
+        watchChanges: [{ id: w.id, before: cloneDoc(w), after: { ...cloneDoc(w), photos, photoUrl: photos[0] || "" } }],
+        customDiffs: [{ field: "photoUrl", label: "Cover", before: `Photo #${lb.index + 1}`, after: "Set as #1 Cover" }]
+      });
+      lb.index = 0;
+      renderLightbox();
+      toast("Updated cover photo.", "success");
+    } catch (err) {
+      toast(`Failed to set cover: ${err.message}`, "error");
+    }
+  });
+  $("lightbox-add-file").addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])];
+    const watchId = state.lightboxState.watchId;
+    if (!files.length || !watchId) return;
+    try {
+      const urls = [];
+      const bytesMap = {};
+      for (let i = 0; i < files.length; i++) {
+        $("lightbox-status").textContent = `Uploading ${i + 1}/${files.length}...`;
+        const res = await uploadWatchPhoto(files[i], state.settings, (m) => ($("lightbox-status").textContent = m));
+        urls.push(res.url);
+        if (res.bytes) bytesMap[res.url] = res.bytes;
+      }
+      const added = await appendPhotosToWatch(watchId, urls, bytesMap, `Uploaded ${urls.length} photo(s)`);
+      $("lightbox-status").textContent = `Added ${added} photo(s) to gallery!`;
+      toast(`Added ${added} photo(s)!`, "success");
+    } catch (err) {
+      $("lightbox-status").textContent = `Error: ${err.message}`;
+      toast(`Upload failed: ${err.message}`, "error");
+    } finally {
+      e.target.value = "";
+    }
+  });
+  $("lightbox-paste-btn").addEventListener("click", async () => {
+    const watchId = state.lightboxState.watchId;
+    if (!watchId) return;
+    let text = "";
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      text = prompt("Paste photo URLs or Option 6A Bookmarklet JSON:") || "";
+    }
+    if (!text.trim()) return;
+    const clip = extractPhotosFromClipboard("", text, upgradeYahooPhotoUrl);
+    if (!clip.photos.length) return toast("No image URLs or Bookmarklet JSON found in clipboard.", "info");
+    const w = state.watches.find((x) => x.id === watchId);
+    const extraPatch = {};
+    if (w && clip.isClip) {
+      if (clip.purchaseDate && clip.purchaseDate !== w.purchaseDate) extraPatch.purchaseDate = clip.purchaseDate;
+      if (clip.title && !w.listingTitle) extraPatch.listingTitle = clip.title;
+      if (clip.model && !(w.model || "").trim()) extraPatch.model = clip.model;
+    }
+    $("lightbox-status").textContent = `Importing ${clip.photos.length} photo(s)...`;
+    try {
+      const added = await appendPhotosToWatch(watchId, clip.photos, {}, "Pasted photos", extraPatch);
+      $("lightbox-status").textContent = `Added ${added} photo(s)${extraPatch.purchaseDate ? ` · Date ${extraPatch.purchaseDate}` : ""}!`;
+      toast(`Added ${added} photo(s) to gallery!`, "success");
+    } catch (err) {
+      $("lightbox-status").textContent = `Paste failed: ${err.message}`;
+      toast(err.message, "error");
+    }
+  });
+  $("lightbox-fetch-photos").addEventListener("click", async () => {
+    const watchId = state.lightboxState.watchId;
+    const w = state.watches.find((x) => x.id === watchId);
+    if (!w) return;
+    await handleFetchDetailsForWatches([w], $("lightbox-status"));
+    renderLightbox();
+  });
+  $("lightbox-del-photo").addEventListener("click", async () => {
+    const lb = state.lightboxState;
+    if (!lb.watchId) return;
+    const w = state.watches.find((x) => x.id === lb.watchId);
+    if (!w) return;
+    const photos = getWatchPhotos(w);
+    if (!photos.length || lb.index >= photos.length) return;
+    if (!confirm(`Remove photo #${lb.index + 1} from ${w.model || w.orderId || "this watch"}?`)) return;
+    const removedUrl = photos[lb.index];
+    photos.splice(lb.index, 1);
+    const nextBytes = { ...(w.photoBytes || {}) };
+    delete nextBytes[removedUrl];
+    try {
+      await commitTrackedChange({
+        actionType: "Photo Sync",
+        summary: `Removed photo from ${w.model || w.orderId || "watch"}`,
+        watchChanges: [{ id: w.id, before: cloneDoc(w), after: { ...cloneDoc(w), photos, photoUrl: photos[0] || "", photoBytes: nextBytes } }],
+        customDiffs: [{ field: "photos", label: "Gallery", before: `${photos.length + 1} photo(s)`, after: `${photos.length} photo(s)` }]
+      });
+      if (lb.index >= photos.length) lb.index = Math.max(0, photos.length - 1);
+      renderLightbox();
+      toast("Photo removed (Ctrl+Z to undo).", "info");
+    } catch (err) {
+      toast(`Failed to remove photo: ${err.message}`, "error");
+    }
+  });
+
+  // Document Paste handler for Watch Modal & Gallery Lightbox
+  document.addEventListener("paste", async (e) => {
+    const lbOpen = !$("lightbox").classList.contains("hidden") && Boolean(state.lightboxState.watchId);
+    const wfOpen = !$("watch-modal").classList.contains("hidden");
+    if (!lbOpen && !wfOpen) return;
+
+    const plainText = e.clipboardData?.getData("text/plain") || "";
+    const htmlStr = e.clipboardData?.getData("text/html") || "";
+    const isBookmarklet = plainText.includes("__watchListClip");
+    const ae = document.activeElement;
+    const inEditable =
+      ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable);
+    if (inEditable && !isBookmarklet) return;
+
+    const imageFiles = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+    if (imageFiles.length) {
+      e.preventDefault();
+      const targetStatus = lbOpen ? $("lightbox-status") : $("wf-upload-status");
+      try {
+        const urls = [];
+        const bytesMap = {};
+        for (const f of imageFiles) {
+          targetStatus.textContent = "Uploading pasted image...";
+          const res = await uploadWatchPhoto(f, state.settings, (m) => (targetStatus.textContent = m));
+          urls.push(res.url);
+          if (res.bytes) bytesMap[res.url] = res.bytes;
+        }
+        if (lbOpen) {
+          const added = await appendPhotosToWatch(state.lightboxState.watchId, urls, bytesMap, "Pasted image");
+          targetStatus.textContent = `Added ${added} pasted image(s)!`;
+        } else {
+          state.watchModalPhotos = [...new Set([...state.watchModalPhotos, ...urls])];
+          Object.assign(state.watchModalPhotoBytes, bytesMap);
+          renderWatchModalPhotosStrip();
+          state.watchFormDirty = true;
+          targetStatus.textContent = `Added ${urls.length} pasted image(s)!`;
+        }
+        toast(`Added ${urls.length} pasted image(s)!`, "success");
+      } catch (err) {
+        targetStatus.textContent = `Error: ${err.message}`;
+        toast(err.message, "error");
+      }
+      return;
+    }
+
+    const clip = extractPhotosFromClipboard(htmlStr, plainText, upgradeYahooPhotoUrl);
+    if (!clip.isClip && !clip.photos.length) return;
+    e.preventDefault();
+    if (lbOpen) {
+      const watchId = state.lightboxState.watchId;
+      const w = state.watches.find((x) => x.id === watchId);
+      const extraPatch = {};
+      if (w && clip.isClip) {
+        if (clip.purchaseDate && clip.purchaseDate !== w.purchaseDate) extraPatch.purchaseDate = clip.purchaseDate;
+        if (clip.title && !w.listingTitle) extraPatch.listingTitle = clip.title;
+        if (clip.model && !(w.model || "").trim()) extraPatch.model = clip.model;
+      }
+      $("lightbox-status").textContent = `Importing ${clip.photos.length} photo(s)...`;
+      const added = await appendPhotosToWatch(watchId, clip.photos, {}, "Pasted listing photos", extraPatch);
+      $("lightbox-status").textContent = `Added ${added} photo(s)${extraPatch.purchaseDate ? ` · Date ${extraPatch.purchaseDate}` : ""}!`;
+      toast(`Added ${added} photo(s)!`, "success");
+    } else if (wfOpen) {
+      const added = await applyClipToWatchModal(clip);
+      toast(`Applied ${added} item(s) from clipboard!`, "success");
+    }
+  });
+
+  // Global Keyboard Shortcuts (Lightbox arrows, Escape for popovers/lightbox, Ctrl/Cmd+Z & Ctrl/Cmd+Y)
   document.addEventListener("keydown", (e) => {
+    const lbVisible = !$("lightbox").classList.contains("hidden");
+    if (lbVisible && e.key === "ArrowLeft") {
+      e.preventDefault();
+      return stepLightbox(-1);
+    }
+    if (lbVisible && e.key === "ArrowRight") {
+      e.preventDefault();
+      return stepLightbox(1);
+    }
     if (e.key === "Escape") {
       $("lightbox").classList.add("hidden");
       $("chip-popover").classList.add("hidden");
       $("note-popover").classList.add("hidden");
       $("cost-popover").classList.add("hidden");
       $("bk-split-popover").classList.add("hidden");
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      const ae = document.activeElement;
+      const inEditable =
+        ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT" || ae.isContentEditable);
+      if (inEditable) return;
+      const key = e.key.toLowerCase();
+      if (key === "z" && !e.shiftKey) {
+        e.preventDefault();
+        performUndo();
+      } else if (key === "y" || (key === "z" && e.shiftKey)) {
+        e.preventDefault();
+        performRedo();
+      }
     }
   });
 
@@ -2873,10 +4460,20 @@ function wireEvents() {
     }
   });
 
+  $("btn-bk-fetch-all").addEventListener("click", handleBulkFetchAll);
+
   $("bk-paste-zone").addEventListener("paste", (e) => {
     e.preventDefault();
     const htmlStr = e.clipboardData?.getData("text/html") || "";
     const plainText = e.clipboardData?.getData("text/plain") || "";
+
+    // Check Option 6A Bookmarklet JSON clip FIRST
+    const clip = extractPhotosFromClipboard(htmlStr, plainText, upgradeYahooPhotoUrl);
+    if (clip.isClip) {
+      applyClipToBulkRows(clip);
+      return;
+    }
+
     const { platform, items: parsed } = parseBulkPastedTableWithMeta(htmlStr, plainText, $("bk-proxy").value);
     updateBulkPlatformUI(platform);
     const zone = $("bk-paste-zone");
@@ -2931,7 +4528,8 @@ function wireEvents() {
 
   $("btn-bk-add-row").addEventListener("click", () => {
     state.bulkRows.push({
-      photoUrl: "", orderId: "", model: "", weightKg: 0, foreignCurrency: "JPY", foreignPrice: 0,
+      photoUrl: "", photos: [], orderId: "", model: "", purchaseDate: $("bk-date").value || todayISO(),
+      weightKg: 0, foreignCurrency: "JPY", foreignPrice: 0,
       unitPriceHKD: 0, fxRate: 0, serviceFee: 15.6, serviceFeeCurrency: "HKD", tax: 0,
       localShipping: 0, intlShipping: 0, discount: 0, totalCost: 15.6, proxyUrl: "",
       itemGrade: "Pre-Owned", conditions: ["Watch Only", "Used Condition"], labelNotes: ""
@@ -2944,19 +4542,23 @@ function wireEvents() {
     renderBulkStagingTable();
   });
   $("btn-bk-recalc-intl").addEventListener("click", recalculateBulkIntlSplit);
-  $("bk-tbody").addEventListener("input", (e) => {
+  const syncBulkRowEdit = (e) => {
     const inp = e.target.closest("[data-bk-field]");
     if (!inp) return;
     const tr = inp.closest("[data-bk-idx]");
+    if (!tr) return;
     const idx = Number(tr.dataset.bkIdx);
     const field = inp.dataset.bkField;
     state.bulkRows[idx][field] = inp.type === "number" ? parseFloat(inp.value) || 0 : inp.value;
     recalcSingleBulkRow(state.bulkRows[idx]);
-    const tds = tr.children;
-    tds[7].textContent = state.bulkRows[idx].fxRate ? state.bulkRows[idx].fxRate.toFixed(5) : "—";
-    tds[13].textContent = formatHKD(state.bulkRows[idx].totalCost);
+    const fxCell = tr.querySelector(".bk-fx-cell");
+    const totCell = tr.querySelector(".bk-total-cell");
+    if (fxCell) fxCell.textContent = state.bulkRows[idx].fxRate ? state.bulkRows[idx].fxRate.toFixed(5) : "—";
+    if (totCell) totCell.textContent = formatHKD(state.bulkRows[idx].totalCost);
     updateBulkTotalsBar();
-  });
+  };
+  $("bk-tbody").addEventListener("input", syncBulkRowEdit);
+  $("bk-tbody").addEventListener("change", syncBulkRowEdit);
   $("bk-tbody").addEventListener("click", (e) => {
     const splitBtn = e.target.closest("[data-bk-split]");
     if (splitBtn) {
@@ -3045,23 +4647,104 @@ function wireEvents() {
   });
   $("btn-lot-split-toggle").addEventListener("click", () => $("lot-split-helper").classList.toggle("hidden"));
 
+  // Watch Modal Multi-Photo Gallery Controls
   $("wf-photo-url").addEventListener("input", (e) => updateWatchPreviewPhoto(e.target.value.trim()));
-  $("wf-photo-file").addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const res = await uploadWatchPhoto(file, state.settings, (msg) => ($("wf-upload-status").textContent = msg));
-      $("wf-photo-url").value = res.url;
-      updateWatchPreviewPhoto(res.url);
+  $("wf-photo-url").addEventListener("keydown", (e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const u = e.target.value.trim();
+    if (!u) return;
+    const upgraded = upgradeYahooPhotoUrl(u);
+    if (!state.watchModalPhotos.includes(upgraded)) {
+      state.watchModalPhotos.push(upgraded);
       state.watchFormDirty = true;
-      $("wf-upload-status").textContent = res.provider === "cloudinary" ? "Uploaded to Cloudinary!" : "Saved (local WebP fallback)";
-      toast(res.provider === "cloudinary" ? "Photo uploaded to Cloudinary." : "Photo compressed.", "success");
+    }
+    renderWatchModalPhotosStrip();
+  });
+  $("wf-photos-strip").addEventListener("click", (e) => {
+    const coverBtn = e.target.closest("[data-wf-photo-cover]");
+    if (coverBtn) {
+      const idx = Number(coverBtn.dataset.wfPhotoCover);
+      if (idx > 0 && idx < state.watchModalPhotos.length) {
+        const [picked] = state.watchModalPhotos.splice(idx, 1);
+        state.watchModalPhotos.unshift(picked);
+        state.watchFormDirty = true;
+        renderWatchModalPhotosStrip();
+      }
+      return;
+    }
+    const delBtn = e.target.closest("[data-wf-photo-del]");
+    if (delBtn) {
+      const idx = Number(delBtn.dataset.wfPhotoDel);
+      if (idx >= 0 && idx < state.watchModalPhotos.length) {
+        const [removed] = state.watchModalPhotos.splice(idx, 1);
+        delete state.watchModalPhotoBytes[removed];
+        state.watchFormDirty = true;
+        renderWatchModalPhotosStrip();
+      }
+      return;
+    }
+    const prevImg = e.target.closest("[data-wf-photo-preview]");
+    if (prevImg) {
+      const idx = Number(prevImg.dataset.wfPhotoPreview);
+      if (state.watchModalPhotos[idx]) updateWatchPreviewPhoto(state.watchModalPhotos[idx]);
+    }
+  });
+  $("wf-photo-file").addEventListener("change", async (e) => {
+    const files = [...(e.target.files || [])];
+    if (!files.length) return;
+    try {
+      let cloudCount = 0;
+      for (let i = 0; i < files.length; i++) {
+        $("wf-upload-status").textContent = files.length > 1 ? `Uploading ${i + 1}/${files.length}...` : "Uploading...";
+        const res = await uploadWatchPhoto(files[i], state.settings, (msg) => ($("wf-upload-status").textContent = msg));
+        state.watchModalPhotos.push(res.url);
+        if (res.bytes) state.watchModalPhotoBytes[res.url] = res.bytes;
+        if (res.provider === "cloudinary") cloudCount += 1;
+      }
+      renderWatchModalPhotosStrip();
+      state.watchFormDirty = true;
+      $("wf-upload-status").textContent = cloudCount
+        ? `Uploaded ${cloudCount}/${files.length} photo(s) to Cloudinary!`
+        : `Saved ${files.length} photo(s) (local WebP fallback)`;
+      toast(`Uploaded ${files.length} photo(s)!`, "success");
     } catch (err) {
       $("wf-upload-status").textContent = `Error: ${err.message}`;
       toast(`Upload failed: ${err.message}`, "error");
     } finally {
       e.target.value = "";
     }
+  });
+  $("btn-wf-fetch-link").addEventListener("click", async () => {
+    const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+    if (!fetcherUrl) {
+      return toast("Set up Option 6B Apps Script URL in Import & Settings → Section 6 (or use Option 6A Bookmarklet).", "info");
+    }
+    const orderId = $("wf-order-id").value.trim();
+    const proxyUrl = $("wf-proxy-url").value.trim();
+    if (!orderId && !proxyUrl) return toast("Enter an Order / Auction ID or Listing URL first.", "error");
+    $("wf-upload-status").textContent = "Fetching Date, Model & all seller photos...";
+    try {
+      const info = await fetchListingDetails(orderId, proxyUrl, fetcherUrl);
+      await applyClipToWatchModal(info);
+      toast(`Fetched ${info.photos.length} photo(s)${info.purchaseDate ? ` · ${info.purchaseDate}` : ""}${info.model ? ` · ${info.model}` : ""}!`, "success");
+    } catch (err) {
+      $("wf-upload-status").textContent = `Fetch error: ${err.message}`;
+      toast(`Fetch failed: ${err.message}`, "error");
+    }
+  });
+  $("btn-wf-paste-photos").addEventListener("click", async () => {
+    let text = "";
+    try {
+      text = await navigator.clipboard.readText();
+    } catch {
+      text = prompt("Paste image URLs or Option 6A Bookmarklet JSON:") || "";
+    }
+    if (!text.trim()) return;
+    const clip = extractPhotosFromClipboard("", text, upgradeYahooPhotoUrl);
+    if (!clip.isClip && !clip.photos.length) return toast("No photo URLs or Bookmarklet JSON found in clipboard.", "info");
+    await applyClipToWatchModal(clip);
+    toast(`Applied ${clip.photos.length} photo(s) from clipboard!`, "success");
   });
 
   $("wf-ocr-file").addEventListener("change", async (e) => {
@@ -3131,13 +4814,19 @@ function wireEvents() {
   $("part-form").addEventListener("submit", handleSavePart);
   $("btn-delete-part").addEventListener("click", async () => {
     const id = $("pf-id").value;
-    if (!id || !confirm("Delete this Band & Bezel record?")) return;
-    await deleteDoc(doc(db, "parts", id));
-    state.parts = state.parts.filter((x) => x.id !== id);
-    closeModal("part-modal", true);
-    refreshDynamicFilterOptions();
-    renderAll();
-    toast("Part deleted.");
+    const p = state.parts.find((x) => x.id === id);
+    if (!id || !p || !confirm("Delete this Band & Bezel record?")) return;
+    try {
+      await commitTrackedChange({
+        actionType: "Watch Delete",
+        summary: `Deleted part ${p.name || id}`,
+        partChanges: [{ id, before: cloneDoc(p), after: null }]
+      });
+      closeModal("part-modal", true);
+      toast("Part deleted (Ctrl+Z to undo).");
+    } catch (err) {
+      toast(`Delete failed: ${err.message}`, "error");
+    }
   });
 
   // Labels view
@@ -3165,7 +4854,97 @@ function wireEvents() {
     }
   });
 
-  // Settings: ZIP Import + Cell Notes Import
+  // History tab: Change Log, Full Backup v2 & Restore
+  $("log-search").addEventListener("input", (e) => {
+    state.logFilters.search = e.target.value;
+    renderHistoryView();
+  });
+  $("log-filter-type").addEventListener("change", (e) => {
+    state.logFilters.type = e.target.value;
+    renderHistoryView();
+  });
+  $("log-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-revert-log]");
+    if (btn) revertChangeLogEntry(btn.dataset.revertLog);
+  });
+  $("btn-history-export-json").addEventListener("click", () => {
+    downloadFullBackup("watch-list-backup");
+    toast("Exported full v2 backup (.json)!", "success");
+  });
+  $("restore-json-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    const box = $("restore-preview-box");
+    const runBtn = $("btn-run-restore");
+    state.pendingRestorePayload = null;
+    runBtn.disabled = true;
+    if (!file) {
+      box.classList.add("hidden");
+      return;
+    }
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const check = validateBackupPayload(parsed);
+      if (!check.valid) throw new Error(check.error || "Invalid backup format.");
+      state.pendingRestorePayload = parsed;
+      box.textContent = `Ready (v${check.version}${check.exportedAt ? ` · ${check.exportedAt.slice(0, 10)}` : ""}): ${check.watchCount} watches, ${check.partCount} B&B${check.hasSettings ? ", settings" : ""}, ${check.logCount} logs.`;
+      box.classList.remove("hidden");
+      runBtn.disabled = false;
+    } catch (err) {
+      box.textContent = `Invalid backup JSON: ${err.message}`;
+      box.classList.remove("hidden");
+      toast(`Invalid backup: ${err.message}`, "error");
+    }
+  });
+  $("btn-run-restore").addEventListener("click", async () => {
+    const payload = state.pendingRestorePayload;
+    if (!payload) return toast("Choose a valid backup .json file first.", "error");
+    const wCount = Array.isArray(payload.watches) ? payload.watches.length : 0;
+    const pCount = Array.isArray(payload.parts) ? payload.parts.length : 0;
+    const ver = Number(payload.version) || 1;
+    const mode = document.querySelector('input[name="restore-mode"]:checked')?.value || "merge";
+    const warn =
+      mode === "replace"
+        ? `FULL REPLACE will roll back Firestore to match this backup (${wCount} watches, ${pCount} B&B).\n\nA safety backup of your current data will download automatically first. Continue?`
+        : `Safe Merge will restore/update ${wCount} watches and ${pCount} B&B without deleting newer items. Continue?`;
+    if (!confirm(warn)) return;
+
+    if (mode === "replace") {
+      downloadFullBackup("watch-list-safety-before-restore");
+    }
+
+    $("restore-progress-wrap").classList.remove("hidden");
+    $("btn-run-restore").disabled = true;
+    try {
+      await restoreBackupToFirestore(fsApi, payload, mode, state.watches, state.parts, (msg, pct) => {
+        $("restore-progress-text").textContent = msg;
+        $("restore-progress-fill").style.width = `${pct}%`;
+      });
+      await recordChangeLog(
+        fsApi,
+        {
+          actionType: "Restore",
+          summary: `Restored backup (${mode}): ${wCount} watches, ${pCount} B&B`,
+          diffs: [{ field: "_restore", label: "Restore Mode", before: "Current DB", after: `${mode} (v${ver})` }],
+          beforeDocs: [],
+          afterDocs: [],
+          targetCount: wCount + pCount
+        },
+        state.changeLogs
+      );
+      state.pendingRestorePayload = null;
+      $("restore-json-input").value = "";
+      $("restore-preview-box").classList.add("hidden");
+      toast("Backup restored!", "success");
+      await loadAllData();
+    } catch (err) {
+      $("restore-progress-text").textContent = `Error: ${err.message}`;
+      $("btn-run-restore").disabled = false;
+      toast(`Restore failed: ${err.message}`, "error");
+    }
+  });
+
+  // Settings: ZIP Import + Cell Notes Import + Photo Sync + Fetcher
   $("btn-run-zip-import").addEventListener("click", async () => {
     const file = $("zip-import-input").files?.[0];
     if (!file) return toast("Choose Watch List.zip first.", "error");
@@ -3232,14 +5011,50 @@ function wireEvents() {
       cloudinaryFolder: $("set-cloud-folder").value.trim() || "watch-list"
     };
     try {
-      await setDoc(doc(db, "settings", "app"), newSettings, { merge: true });
-      state.settings = { ...state.settings, ...newSettings };
-      syncSettingsUI();
+      const before = cloneDoc(state.settings);
+      const after = { ...cloneDoc(state.settings), ...newSettings };
+      await commitTrackedChange({
+        actionType: "Settings",
+        summary: "Updated Cloudinary settings",
+        settingsChange: { before, after }
+      });
       toast("Cloudinary settings saved & synced!", "success");
     } catch (err) {
       toast(`Save failed: ${err.message}`, "error");
     }
   });
+
+  $("btn-save-fetcher").addEventListener("click", async () => {
+    const newSettings = { listingFetcherUrl: $("set-fetcher-url").value.trim() };
+    try {
+      const before = cloneDoc(state.settings);
+      const after = { ...cloneDoc(state.settings), ...newSettings };
+      await commitTrackedChange({
+        actionType: "Settings",
+        summary: "Updated Letao / Yahoo Fetcher URL",
+        settingsChange: { before, after }
+      });
+      toast("Fetcher URL saved & synced!", "success");
+    } catch (err) {
+      toast(`Save failed: ${err.message}`, "error");
+    }
+  });
+
+  $("btn-copy-fetcher-script").addEventListener("click", () => {
+    navigator.clipboard.writeText(APPS_SCRIPT_FETCHER_CODE);
+    toast("Fetcher Apps Script copied to clipboard!", "success");
+  });
+
+  $("btn-copy-bookmarklet").addEventListener("click", () => {
+    navigator.clipboard.writeText(buildBookmarkletHref());
+    toast("Bookmarklet code copied to clipboard!", "success");
+  });
+
+  $("btn-sync-ext-photos").addEventListener("click", () => {
+    handleSyncPhotosToCloudinary(state.watches, $("chk-sync-github-photos").checked, $("photo-sync-status"));
+  });
+
+  $("btn-clean-dup-models").addEventListener("click", handleCleanDuplicateModels);
 
   $("btn-save-gemini").addEventListener("click", () => {
     const key = $("set-gemini-key").value.trim();
@@ -3250,9 +5065,10 @@ function wireEvents() {
 
   $("btn-export-watches-csv").addEventListener("click", () => exportToCSV(state.watches, `watch-list-${todayISO()}.csv`));
   $("btn-export-parts-csv").addEventListener("click", () => exportToCSV(state.parts, `band-and-bezel-${todayISO()}.csv`));
-  $("btn-export-json").addEventListener("click", () =>
-    exportToJSON({ exportedAt: new Date().toISOString(), watches: state.watches, parts: state.parts }, `watch-list-backup-${todayISO()}.json`)
-  );
+  $("btn-export-json").addEventListener("click", () => {
+    downloadFullBackup("watch-list-backup");
+    toast("Exported full v2 backup (.json)!", "success");
+  });
 }
 
 // ==================== BOOT ====================
