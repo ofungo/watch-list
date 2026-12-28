@@ -225,6 +225,63 @@ export async function fetchListingDetails(orderId, proxyUrl, fetcherUrl) {
   }
 }
 
+export async function fetchLiveCloudinaryUsage(fetcherUrl) {
+  const base = String(fetcherUrl || "").trim();
+  if (!base) {
+    const err = new Error("Set up your Option 6B Apps Script URL in Section 6 first.");
+    err.unconfigured = true;
+    throw err;
+  }
+
+  const sep = base.includes("?") ? "&" : "?";
+  const endpoint = `${base}${sep}action=cloudinary_usage`;
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+
+  try {
+    const res = await fetch(endpoint, controller ? { signal: controller.signal } : undefined);
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error("Apps Script did not return valid JSON — redeploy Web App (Who has access: Anyone).");
+    }
+    if (!res.ok || data.ok === false) {
+      const err = new Error(data.error || `Cloudinary usage unavailable (HTTP ${res.status})`);
+      err.unconfigured = data.configured === false;
+      throw err;
+    }
+    return {
+      ok: true,
+      live: true,
+      plan: String(data.plan || "Free"),
+      lastUpdated: String(data.lastUpdated || ""),
+      credits: {
+        usage: Number(data.credits?.usage || 0),
+        limit: Number(data.credits?.limit || 25),
+        usedPercent: Number(data.credits?.usedPercent || 0)
+      },
+      storage: {
+        bytes: Number(data.storage?.bytes || 0),
+        creditsUsage: Number(data.storage?.creditsUsage || 0)
+      },
+      bandwidth: {
+        bytes: Number(data.bandwidth?.bytes || 0),
+        creditsUsage: Number(data.bandwidth?.creditsUsage || 0)
+      },
+      transformations: {
+        usage: Number(data.transformations?.usage || 0),
+        creditsUsage: Number(data.transformations?.creditsUsage || 0)
+      },
+      resources: Number(data.resources || 0),
+      derivedResources: Number(data.derivedResources || 0)
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export function buildBookmarkletHref() {
   const code = `(function(){var h=location.href,t=document.body.innerText||"";var mId=h.match(/[?&]aID=([a-z]?\\d{8,12})/i)||h.match(/\\/auction\\/([a-z]?\\d{8,12})/i)||t.match(/拍賣編號\\s*[:：]\\s*([a-z]?\\d{8,12})/i);var orderId=mId?mId[1]:"";var h1=document.querySelector("h1,[class*='title'],[class*='Title']");var title=((h1&&h1.textContent)||document.title||"").replace(/\\s+/g," ").trim();var dM=t.match(/結束時間\\s*[:：]\\s*(\\d{4})\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日/)||t.match(/終了(?:日時|時間)?\\s*[:：]?\\s*(\\d{4})\\s*[年\\/-]\\s*(\\d{1,2})\\s*[月\\/-]\\s*(\\d{1,2})/);var purchaseDate=dM?dM[1]+"-"+String(dM[2]).padStart(2,"0")+"-"+String(dM[3]).padStart(2,"0"):"";var seen={},photos=[];function add(u){if(!u||!/^https?:\\/\\//i.test(u)||/na_170x170|logo|icon|banner|spacer/i.test(u))return;var up=u.match(/auc-pctr\\.c\\.yimg\\.jp\\/i\\/(auctions\\.c\\.yimg\\.jp\\/[^"'\\s?]+)/i);var f=up?"https://"+up[1]:u.split("?")[0];if(!/i-img|auctions\\.c\\.yimg\\.jp/i.test(f))return;if(!seen[f]){seen[f]=1;photos.push(f);}}Array.prototype.forEach.call(document.querySelectorAll("img"),function(im){add(im.currentSrc||im.src||im.getAttribute("data-src")||"");});var html=document.documentElement.innerHTML;var re=/https?:\\/\\/auctions\\.c\\.yimg\\.jp\\/images\\.auctions\\.yahoo\\.co\\.jp\\/[^"'\\s<>\\\\?]+/gi,rm;while((rm=re.exec(html))!==null){add(rm[0]);}var payload=JSON.stringify({__watchListClip:true,orderId:orderId,title:title,purchaseDate:purchaseDate,photos:photos});function done(){alert("Copied "+photos.length+" photo(s)"+(purchaseDate?" · Date "+purchaseDate:"")+(orderId?" · "+orderId:"")+"!\\nNow press Ctrl+V in Watch List (Bulk Import, Watch Modal, or Gallery Lightbox).");}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(payload).then(done).catch(function(){prompt("Copy this JSON and paste into Watch List:",payload);});}else{prompt("Copy this JSON and paste into Watch List:",payload);}})();`;
   return `javascript:${code}`;
@@ -232,7 +289,13 @@ export function buildBookmarkletHref() {
 
 export const APPS_SCRIPT_FETCHER_CODE = `// Paste into script.google.com -> New project -> Deploy -> Web app
 // Execute as: Me | Who has access: Anyone
+// Optional (for Live Cloudinary Usage):
+// Project Settings -> Script Properties -> add:
+//   CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
 function doGet(e) {
+  var action = String((e && e.parameter && e.parameter.action) || '').trim();
+  if (action === 'cloudinary_usage') return handleCloudinaryUsage();
+
   var aID = String((e && e.parameter && e.parameter.aID) || '').trim();
   var customUrl = String((e && e.parameter && e.parameter.url) || '').trim();
   if (!aID && customUrl) {
@@ -267,6 +330,59 @@ function doGet(e) {
   }
 
   return jsonOut(result);
+}
+
+function handleCloudinaryUsage() {
+  var props = PropertiesService.getScriptProperties();
+  var cloud = String(props.getProperty('CLOUDINARY_CLOUD_NAME') || '').trim();
+  var apiKey = String(props.getProperty('CLOUDINARY_API_KEY') || '').trim();
+  var apiSecret = String(props.getProperty('CLOUDINARY_API_SECRET') || '').trim();
+  if (!cloud || !apiKey || !apiSecret) {
+    return jsonOut({
+      ok: false,
+      configured: false,
+      error: 'Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Apps Script -> Project Settings -> Script Properties.'
+    });
+  }
+  try {
+    var res = UrlFetchApp.fetch('https://api.cloudinary.com/v1_1/' + encodeURIComponent(cloud) + '/usage', {
+      muteHttpExceptions: true,
+      headers: { Authorization: 'Basic ' + Utilities.base64Encode(apiKey + ':' + apiSecret) }
+    });
+    var code = res.getResponseCode();
+    var text = res.getContentText('UTF-8');
+    if (code !== 200) {
+      return jsonOut({ ok: false, error: 'Cloudinary Admin API HTTP ' + code + ': ' + text.slice(0, 180) });
+    }
+    var d = JSON.parse(text);
+    return jsonOut({
+      ok: true,
+      live: true,
+      plan: d.plan || 'Free',
+      lastUpdated: d.last_updated || '',
+      credits: {
+        usage: Number((d.credits && d.credits.usage) || 0),
+        limit: Number((d.credits && d.credits.limit) || 25),
+        usedPercent: Number((d.credits && d.credits.used_percent) || 0)
+      },
+      storage: {
+        bytes: Number((d.storage && d.storage.usage) || 0),
+        creditsUsage: Number((d.storage && d.storage.credits_usage) || 0)
+      },
+      bandwidth: {
+        bytes: Number((d.bandwidth && d.bandwidth.usage) || 0),
+        creditsUsage: Number((d.bandwidth && d.bandwidth.credits_usage) || 0)
+      },
+      transformations: {
+        usage: Number((d.transformations && d.transformations.usage) || 0),
+        creditsUsage: Number((d.transformations && d.transformations.credits_usage) || 0)
+      },
+      resources: Number(d.resources || 0),
+      derivedResources: Number(d.derived_resources || 0)
+    });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
 }
 
 function extractFromHtml(html, out, srcLabel) {

@@ -32,7 +32,7 @@
       <div id="auth-error" class="auth-error hidden"></div>
       <div class="auth-meta">
         Protected by Cloud Firestore Security Rules · Authorized owner only
-        <div style="margin-top:8px;"><span id="auth-version-badge" class="version-badge mono">v2.5.0</span></div>
+        <div style="margin-top:8px;"><span id="auth-version-badge" class="version-badge mono">v2.6.0</span></div>
       </div>
     </div>
   </section>
@@ -50,10 +50,7 @@
             </svg>
           </div>
           <span>Watch List</span>
-          <span id="app-version-badge" class="version-badge mono" title="Watch List v2.5.0 · Built 2026-12-28">v2.5.0</span>
-          <button id="btn-hero-print-latest" class="latest-batch-pill" type="button" title="Latest Batch — click to print A4 labels">
-            <span id="hero-latest-batch">#—</span> 🖨
-          </button>
+          <span id="app-version-badge" class="version-badge mono" title="Watch List v2.6.0 · Built 2026-12-28">v2.6.0</span>
         </div>
 
         <nav class="nav-tabs" aria-label="Primary navigation">
@@ -83,8 +80,12 @@
             <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
           </button>
           <button id="btn-theme-toggle" class="theme-toggle" type="button" title="Toggle Dark / Light Mode">🌙</button>
+          <button id="btn-theme-palette" class="theme-toggle topbar-icon-btn" type="button" aria-label="Customize Colors &amp; Themes" title="Customize Light / Night Colors &amp; Themes">🎨</button>
           <button id="btn-open-bulk" class="btn btn-blue btn-sm" type="button" title="Bulk import 10-20 watches from Funbid/Buyee screenshot, PDF, or copy-paste">
             ⚡ Bulk Add
+          </button>
+          <button id="btn-hero-print-latest" class="btn btn-sm topbar-action-subtle" type="button" title="Print Latest Batch A4 Labels">
+            🖨 <span id="hero-latest-batch">#—</span>
           </button>
           <button id="btn-open-batch-split" class="btn btn-sm" type="button" title="Split consolidated international shipping across a batch">
             ✈ Split Ship
@@ -164,7 +165,14 @@
           <div class="toolbar-row" style="justify-content: space-between;">
             <div id="wl-result-meta" style="font-size:12px; color:var(--ink-secondary); font-weight:600;"></div>
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-              <span style="font-size:11.5px; color:var(--ink-muted);">Hover 📝 for Order ID &amp; Notes · Click 📝 to edit · Click price/model for inline edit</span>
+              <div class="segmented segmented-xs" role="group" aria-label="Row height density">
+                <button id="btn-rows-compact" type="button" title="Compact rows (fits more on screen)">Compact</button>
+                <button id="btn-rows-normal" class="active" type="button" title="Normal row spacing">Normal</button>
+                <button id="btn-rows-expand" type="button" title="Expanded rows with larger thumbnails">Expand</button>
+              </div>
+              <button id="btn-toggle-scroll-rows" class="btn btn-xs" type="button" title="Pin table header and scroll rows inside a scrollable box">⇅ Scroll Box</button>
+              <button id="btn-toggle-all-batches" class="btn btn-xs" type="button" title="Collapse or expand all batch groups">▸ Collapse All</button>
+              <button id="btn-reset-col-widths" class="btn btn-xs" type="button" title="Reset resized column widths to defaults">↺ Reset Widths</button>
               <button id="btn-queue-filtered" class="btn btn-xs" type="button">🖨 Queue Filtered Labels</button>
               <button id="btn-reset-filters" class="btn btn-ghost btn-xs" type="button">Reset Filters</button>
             </div>
@@ -403,9 +411,9 @@
 
             <hr style="border:none; border-top:1px solid var(--border); margin:18px 0;" />
 
-            <h3>6. Letao / Yahoo Auto-Fetcher (Date + Model + All Seller Photos)</h3>
+            <h3>6. Letao / Yahoo Auto-Fetcher &amp; Live Cloudinary Usage</h3>
             <p style="font-size:12.5px; color:var(--ink-secondary); margin-top:0;">
-              Fetches the actual <strong>Purchase Date (<code>結束時間</code>)</strong>, <strong>Model No.</strong> from title, and <strong>all photos uploaded by the seller</strong> (1, 3, 6, 7+ — variable count).
+              Fetches the actual <strong>Purchase Date (<code>結束時間</code>)</strong>, <strong>Model No.</strong> from title, and <strong>all seller photos</strong> (1, 3, 6, 7+). Also powers <strong>Live Cloudinary Usage</strong> (credits, storage, bandwidth) when you add your API Key/Secret privately in Apps Script <em>Script Properties</em>.
             </p>
             <div class="section-box" style="margin-bottom:10px;">
               <div style="font-weight:700; font-size:12px; margin-bottom:4px;">Option 6B — Free Google Apps Script Web App (Automatic)</div>
@@ -418,7 +426,7 @@
                 <span id="fetcher-status-pill" class="chip chip-neutral">Not configured</span>
               </div>
               <div style="font-size:11.5px; color:var(--ink-secondary); margin-bottom:4px;">
-                Setup: <strong>script.google.com</strong> → New Project → paste below → <strong>Deploy → New deployment → Web app</strong> (Execute as: <em>Me</em>, Who has access: <em>Anyone</em>):
+                Setup: <strong>script.google.com</strong> → New Project → paste below → <em>(Optional for Live Usage: Project Settings → Script Properties → add <code>CLOUDINARY_CLOUD_NAME</code>, <code>CLOUDINARY_API_KEY</code>, <code>CLOUDINARY_API_SECRET</code>)</em> → <strong>Deploy → New deployment → Web app</strong> (Execute as: <em>Me</em>, Who has access: <em>Anyone</em>):
               </div>
               <div class="code-snippet" id="fetcher-script-code" style="max-height:140px; overflow:auto;"></div>
               <button id="btn-copy-fetcher-script" class="btn btn-xs" type="button">📋 Copy Fetcher Script</button>
@@ -1287,6 +1295,41 @@
       <input id="bk-split-custom" type="number" min="2" max="20" step="1" placeholder="Custom N" style="width:92px; padding:4px 7px; font-size:12px;" />
       <button id="btn-bk-split-apply" type="button" class="btn btn-primary btn-xs">Split</button>
       <button id="btn-bk-unsplit" type="button" class="btn btn-ghost btn-xs hidden" style="margin-left:auto; color:var(--danger);">Merge Back</button>
+    </div>
+  </div>
+
+  <!-- ==================== THEME & COLOR CUSTOMIZER POPOVER ==================== -->
+  <div id="theme-popover" class="chip-popover theme-popover hidden" role="dialog" aria-label="Customize Colors and Themes">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <strong style="font-size:13px;">🎨 Theme &amp; Color Studio</strong>
+      <button id="btn-close-theme-popover" class="btn btn-ghost btn-xs" type="button">✕</button>
+    </div>
+
+    <div class="tp-section-label">Light Mode Presets</div>
+    <div id="tp-light-presets" class="tp-preset-grid"></div>
+
+    <div class="tp-section-label" style="margin-top:10px;">Night Mode Presets</div>
+    <div id="tp-dark-presets" class="tp-preset-grid"></div>
+
+    <div class="tp-section-label" style="margin-top:12px; display:flex; justify-content:space-between; align-items:center;">
+      <span>Custom Colors</span>
+      <span id="tp-mode-badge" class="chip chip-blue" style="font-size:9.5px; text-transform:none;">Light Mode</span>
+    </div>
+    <div class="tp-color-row">
+      <label for="tp-topbar-color">Top Bar Background</label>
+      <input id="tp-topbar-color" type="color" value="#0f2240" />
+    </div>
+    <div class="tp-color-row">
+      <label for="tp-thead-color">Table Header Background</label>
+      <input id="tp-thead-color" type="color" value="#dce8fb" />
+    </div>
+    <div style="font-size:10.5px; color:var(--ink-muted); margin-top:4px;">
+      Text, icons, and borders auto-switch for crisp contrast on any color you pick.
+    </div>
+
+    <div style="display:flex; justify-content:space-between; gap:8px; margin-top:12px; padding-top:9px; border-top:1px solid var(--border);">
+      <button id="btn-tp-reset" class="btn btn-xs" type="button">↺ Reset Default</button>
+      <button id="btn-tp-save" class="btn btn-primary btn-xs" type="button">Save &amp; Sync</button>
     </div>
   </div>
 

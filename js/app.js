@@ -34,7 +34,10 @@ import {
   round5,
   parseBatchSortKey,
   APP_VERSION,
-  APP_BUILD_DATE
+  APP_BUILD_DATE,
+  LIGHT_THEME_PRESETS,
+  DARK_THEME_PRESETS,
+  isColorDark
 } from "./constants.js";
 
 import {
@@ -64,6 +67,7 @@ import {
   extractModelFromTitle,
   parseLetaoEndDate,
   fetchListingDetails,
+  fetchLiveCloudinaryUsage,
   extractPhotosFromClipboard,
   extractAuctionIdFromInput,
   buildBookmarkletHref
@@ -90,6 +94,36 @@ import { renderA4PagesHTML } from "./labels.js";
 const fsApi = { db, collection, doc, getDocs, setDoc, deleteDoc, writeBatch };
 const undoManager = createUndoRedoManager(40);
 
+const DEFAULT_THEME_PALETTE = {
+  lightPreset: "gshock-navy",
+  lightTopbar: "",
+  lightThead: "",
+  darkPreset: "gshock-black-red",
+  darkTopbar: "",
+  darkThead: ""
+};
+
+function loadSavedColWidths() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("wl_col_widths_v1") || "{}");
+    return {
+      compact: parsed && typeof parsed.compact === "object" ? parsed.compact : {},
+      detailed: parsed && typeof parsed.detailed === "object" ? parsed.detailed : {}
+    };
+  } catch {
+    return { compact: {}, detailed: {} };
+  }
+}
+
+function loadSavedThemePalette() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem("wl_theme_palette_v1") || "{}");
+    return { ...DEFAULT_THEME_PALETTE, ...(parsed && typeof parsed === "object" ? parsed : {}) };
+  } catch {
+    return { ...DEFAULT_THEME_PALETTE };
+  }
+}
+
 // ==================== STATE ====================
 const state = {
   user: null,
@@ -98,6 +132,13 @@ const state = {
   bulkJobRunning: false,
   viewMode: "table", // 'table' | 'grid'
   columnsMode: localStorage.getItem("wl_cols_mode") || "compact", // 'compact' | 'detailed'
+  rowDensity: localStorage.getItem("wl_row_density") || "normal", // 'compact' | 'normal' | 'expand'
+  scrollBoxMode: localStorage.getItem("wl_scroll_box") === "1",
+  colWidths: loadSavedColWidths(),
+  themePalette: loadSavedThemePalette(),
+  cloudinaryLiveUsage: null,
+  cloudinaryLiveLoading: false,
+  cloudinaryLiveError: "",
   groupByBatch: true,
   collapsedBatches: new Set(),
   watches: [],
@@ -220,7 +261,7 @@ function clearAutofilledSearchInputs() {
   state.partFilters.search = "";
 }
 
-// ==================== DARK / LIGHT THEME ====================
+// ==================== DARK / LIGHT THEME & COLOR STUDIO ====================
 function initTheme() {
   const saved = localStorage.getItem("wl_theme");
   const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -232,11 +273,144 @@ function applyTheme(theme) {
   localStorage.setItem("wl_theme", theme);
   const btn = $("btn-theme-toggle");
   if (btn) btn.textContent = theme === "dark" ? "☀️" : "🌙";
+  applyThemePalette();
 }
 
 function toggleTheme() {
   const cur = document.documentElement.getAttribute("data-theme") || "light";
   applyTheme(cur === "dark" ? "light" : "dark");
+}
+
+function resolveActivePaletteColors(mode) {
+  const pal = state.themePalette || DEFAULT_THEME_PALETTE;
+  if (mode === "dark") {
+    const preset = DARK_THEME_PRESETS.find((p) => p.id === pal.darkPreset) || DARK_THEME_PRESETS[0];
+    const topbarStart = pal.darkTopbar || preset.topbar;
+    const topbarEnd = pal.darkTopbar ? pal.darkTopbar : (preset.topbarEnd || preset.topbar);
+    const thead = pal.darkThead || preset.thead;
+    return { preset, topbarStart, topbarEnd, thead, accent: preset.accent || "#e11d2e" };
+  }
+  const preset = LIGHT_THEME_PRESETS.find((p) => p.id === pal.lightPreset) || LIGHT_THEME_PRESETS[0];
+  const topbarStart = pal.lightTopbar || preset.topbar;
+  const topbarEnd = pal.lightTopbar ? pal.lightTopbar : (preset.topbarEnd || preset.topbar);
+  const thead = pal.lightThead || preset.thead;
+  return { preset, topbarStart, topbarEnd, thead, accent: preset.accent || "#f59e0b" };
+}
+
+function applyThemePalette() {
+  const root = document.documentElement;
+  const mode = root.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  const { preset, topbarStart, topbarEnd, thead, accent } = resolveActivePaletteColors(mode);
+
+  if (mode === "dark") {
+    root.setAttribute("data-dark-scheme", preset.darkScheme || "midnight");
+  } else {
+    root.removeAttribute("data-dark-scheme");
+  }
+
+  const topbarDark = isColorDark(topbarStart);
+  const theadDark = isColorDark(thead);
+  const accentDark = isColorDark(accent);
+
+  const bgCss = topbarStart.toLowerCase() === topbarEnd.toLowerCase()
+    ? topbarStart
+    : `linear-gradient(120deg, ${topbarStart} 0%, ${topbarEnd} 100%)`;
+
+  root.style.setProperty("--topbar-bg", bgCss);
+  root.style.setProperty("--topbar-ink", topbarDark ? "#f8fafc" : "#0f172a");
+  root.style.setProperty("--topbar-ink-muted", topbarDark ? "rgba(248, 250, 252, 0.80)" : "#475569");
+  root.style.setProperty("--topbar-border", topbarDark ? "rgba(255, 255, 255, 0.16)" : "#dfe5ee");
+  root.style.setProperty("--topbar-tab-hover", topbarDark ? "rgba(255, 255, 255, 0.12)" : "#eef2f7");
+  root.style.setProperty("--topbar-tab-active-bg", accent);
+  root.style.setProperty("--topbar-tab-active-ink", accentDark ? "#ffffff" : "#0f172a");
+  root.style.setProperty("--topbar-btn-bg", topbarDark ? "rgba(255, 255, 255, 0.12)" : "#f1f5f9");
+  root.style.setProperty("--topbar-btn-hover", topbarDark ? "rgba(255, 255, 255, 0.22)" : "#e2e8f0");
+  root.style.setProperty("--topbar-btn-border", topbarDark ? "rgba(255, 255, 255, 0.24)" : "#cbd5e1");
+  root.style.setProperty("--topbar-btn-ink", topbarDark ? "#f8fafc" : "#0f172a");
+  root.style.setProperty("--topbar-badge-bg", topbarDark ? "rgba(255, 255, 255, 0.16)" : "var(--accent-soft)");
+  root.style.setProperty("--topbar-badge-ink", topbarDark ? "#fde68a" : "var(--accent-ink)");
+  root.style.setProperty("--topbar-badge-border", topbarDark ? "rgba(255, 255, 255, 0.28)" : "rgba(217, 119, 6, 0.35)");
+
+  root.style.setProperty("--thead-bg", thead);
+  root.style.setProperty("--thead-ink", theadDark ? "#f8fafc" : "#0f2952");
+  root.style.setProperty("--thead-border", theadDark ? "rgba(255, 255, 255, 0.22)" : "rgba(15, 41, 82, 0.24)");
+  root.style.setProperty("--thead-divider", theadDark ? "rgba(255, 255, 255, 0.24)" : "rgba(15, 41, 82, 0.26)");
+  root.style.setProperty("--col-divider", mode === "dark" ? "rgba(148, 163, 184, 0.16)" : "rgba(100, 116, 139, 0.26)");
+
+  if (!$("theme-popover")?.classList.contains("hidden")) {
+    renderThemePopover();
+  }
+}
+
+function renderThemePopover() {
+  const mode = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  const lightBox = $("tp-light-presets");
+  const darkBox = $("tp-dark-presets");
+  if (!lightBox || !darkBox) return;
+
+  lightBox.innerHTML = LIGHT_THEME_PRESETS.map((p) => {
+    const sel = state.themePalette.lightPreset === p.id && !state.themePalette.lightTopbar && !state.themePalette.lightThead;
+    return `
+      <button type="button" class="tp-preset-btn ${sel ? "selected" : ""}" data-tp-light="${escHtml(p.id)}">
+        <span class="tp-swatch-pair"><i style="background:${p.topbar};"></i><i style="background:${p.thead};"></i></span>
+        <span>${escHtml(p.name)}</span>
+      </button>
+    `;
+  }).join("");
+
+  darkBox.innerHTML = DARK_THEME_PRESETS.map((p) => {
+    const sel = state.themePalette.darkPreset === p.id && !state.themePalette.darkTopbar && !state.themePalette.darkThead;
+    return `
+      <button type="button" class="tp-preset-btn ${sel ? "selected" : ""}" data-tp-dark="${escHtml(p.id)}">
+        <span class="tp-swatch-pair"><i style="background:${p.topbar};"></i><i style="background:${p.accent};"></i></span>
+        <span>${escHtml(p.name)}</span>
+      </button>
+    `;
+  }).join("");
+
+  const active = resolveActivePaletteColors(mode);
+  const badge = $("tp-mode-badge");
+  if (badge) {
+    badge.textContent = mode === "dark" ? "Night Mode" : "Light Mode";
+    badge.className = mode === "dark" ? "chip chip-red" : "chip chip-blue";
+  }
+  const topInput = $("tp-topbar-color");
+  const headInput = $("tp-thead-color");
+  if (topInput) topInput.value = active.topbarStart;
+  if (headInput) headInput.value = active.thead;
+}
+
+function openThemePopover(anchorEl) {
+  const pop = $("theme-popover");
+  if (!pop) return;
+  if (!pop.classList.contains("hidden")) {
+    pop.classList.add("hidden");
+    return;
+  }
+  renderThemePopover();
+  pop.classList.remove("hidden");
+  const rect = anchorEl.getBoundingClientRect();
+  positionFloatingCard(pop, rect.left - 240, rect.bottom + 8, 315, 360);
+}
+
+function applyTableLayoutPreferences() {
+  const shell = $("wl-table-shell");
+  if (shell) {
+    shell.classList.toggle("rows-compact", state.rowDensity === "compact");
+    shell.classList.toggle("rows-expand", state.rowDensity === "expand");
+    shell.classList.toggle("scroll-box-mode", Boolean(state.scrollBoxMode));
+  }
+  $("btn-rows-compact")?.classList.toggle("active", state.rowDensity === "compact");
+  $("btn-rows-normal")?.classList.toggle("active", state.rowDensity === "normal");
+  $("btn-rows-expand")?.classList.toggle("active", state.rowDensity === "expand");
+  $("btn-toggle-scroll-rows")?.classList.toggle("is-active", Boolean(state.scrollBoxMode));
+
+  const batchBtn = $("btn-toggle-all-batches");
+  if (batchBtn) {
+    const allBatches = getSortedBatchList();
+    const allCollapsed = allBatches.length > 0 && allBatches.every((b) => state.collapsedBatches.has(b));
+    batchBtn.textContent = allCollapsed ? "▾ Expand All" : "▸ Collapse All";
+  }
 }
 
 // ==================== STATIC CONTROLS ====================
@@ -315,6 +489,7 @@ function initStaticControls() {
     }
   });
   syncUndoRedoButtons();
+  applyTableLayoutPreferences();
 }
 
 // ==================== AUTH FLOW ====================
@@ -384,6 +559,11 @@ async function loadAllData() {
     state.changeLogs = Array.isArray(logs) ? logs : [];
     if (setSnap.exists()) {
       state.settings = { ...state.settings, ...setSnap.data() };
+      if (state.settings.uiThemeConfig && typeof state.settings.uiThemeConfig === "object") {
+        state.themePalette = { ...DEFAULT_THEME_PALETTE, ...state.settings.uiThemeConfig };
+        localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
+        applyThemePalette();
+      }
     }
 
     // Prune stale selections if IDs no longer exist
@@ -429,37 +609,123 @@ function syncSettingsUI() {
   renderCloudinaryUsageUI();
 }
 
+function formatBytesHuman(bytes) {
+  const b = Number(bytes) || 0;
+  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+async function refreshLiveCloudinaryUsage({ silent = false } = {}) {
+  const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+  if (!fetcherUrl) {
+    state.cloudinaryLiveError = "Set up Option 6B Apps Script URL in Section 6 to enable Live Usage.";
+    renderCloudinaryUsageUI();
+    if (!silent) toast(state.cloudinaryLiveError, "info");
+    return;
+  }
+  state.cloudinaryLiveLoading = true;
+  state.cloudinaryLiveError = "";
+  renderCloudinaryUsageUI();
+  try {
+    const live = await fetchLiveCloudinaryUsage(fetcherUrl);
+    state.cloudinaryLiveUsage = live;
+    state.cloudinaryLiveError = "";
+    if (!silent) toast("Fetched live Cloudinary usage!", "success");
+  } catch (err) {
+    state.cloudinaryLiveError = err.message || "Could not fetch live usage.";
+    if (!silent) toast(state.cloudinaryLiveError, err.unconfigured ? "info" : "error");
+  } finally {
+    state.cloudinaryLiveLoading = false;
+    renderCloudinaryUsageUI();
+  }
+}
+
 function renderCloudinaryUsageUI() {
   const box = $("cloudinary-usage-box");
   if (!box) return;
   const stats = computeCloudinaryUsageStats(state.watches, state.parts, state.settings);
-  const creditBarCls = stats.creditPct >= 85 ? "high" : stats.creditPct >= 60 ? "warn" : "";
-  const storageBarCls = stats.storagePct >= 85 ? "high" : stats.storagePct >= 60 ? "warn" : "";
+  const live = state.cloudinaryLiveUsage;
   const denom = Math.max(1, stats.totalPhotos);
   const cloudW = (stats.cloudinaryCount / denom) * 100;
   const ghW = (stats.githubCount / denom) * 100;
   const extW = (stats.externalCount / denom) * 100;
   const inlW = (stats.inlineCount / denom) * 100;
 
+  let metersHTML = "";
+  if (live) {
+    const limit = Math.max(1, Number(live.credits.limit) || 25);
+    const used = Number(live.credits.usage) || 0;
+    const rem = Math.max(0, limit - used);
+    const pct = Math.min(100, Math.round((Number(live.credits.usedPercent) || (used / limit) * 100) * 10) / 10);
+    const creditBarCls = pct >= 85 ? "high" : pct >= 60 ? "warn" : "";
+    const storageGB = (Number(live.storage.bytes) || 0) / (1024 * 1024 * 1024);
+    const storagePct = Math.min(100, Math.round((storageGB / limit) * 1000) / 10);
+    const storageBarCls = storagePct >= 85 ? "high" : storagePct >= 60 ? "warn" : "";
+
+    metersHTML = `
+      <div class="usage-meter">
+        <div class="usage-meter-top">
+          <span>Actual Monthly Credits (${escHtml(live.plan)})</span>
+          <span class="mono"><strong>${used.toFixed(2)}</strong> / ${limit} (${rem.toFixed(2)} left · ${pct}%)</span>
+        </div>
+        <div class="usage-bar-track"><div class="usage-bar-fill ${creditBarCls}" style="width:${Math.max(used > 0 ? 1.5 : 0, pct)}%"></div></div>
+      </div>
+      <div class="usage-meter">
+        <div class="usage-meter-top">
+          <span>Actual Storage (${live.resources} assets)</span>
+          <span class="mono"><strong>${formatBytesHuman(live.storage.bytes)}</strong> / 25 GB (${live.storage.creditsUsage.toFixed(2)} cr)</span>
+        </div>
+        <div class="usage-bar-track"><div class="usage-bar-fill ${storageBarCls}" style="width:${Math.max(live.storage.bytes > 0 ? 1 : 0, storagePct)}%"></div></div>
+      </div>
+      <div class="usage-stats-grid">
+        <div class="usage-stat-chip"><span>Bandwidth (30d)</span><strong>${formatBytesHuman(live.bandwidth.bytes)}</strong></div>
+        <div class="usage-stat-chip"><span>Transformations</span><strong>${live.transformations.usage.toLocaleString("en-US")}</strong></div>
+        <div class="usage-stat-chip"><span>Derived Assets</span><strong>${live.derivedResources.toLocaleString("en-US")}</strong></div>
+      </div>
+    `;
+  } else {
+    const creditBarCls = stats.creditPct >= 85 ? "high" : stats.creditPct >= 60 ? "warn" : "";
+    const storageBarCls = stats.storagePct >= 85 ? "high" : stats.storagePct >= 60 ? "warn" : "";
+    metersHTML = `
+      <div class="usage-meter">
+        <div class="usage-meter-top">
+          <span>Est. Monthly Credits</span>
+          <span class="mono"><strong>${stats.estTotalCredits.toFixed(2)}</strong> / ${stats.creditLimit} (${stats.creditsRemaining.toFixed(2)} left · ${stats.creditPct}%)</span>
+        </div>
+        <div class="usage-bar-track"><div class="usage-bar-fill ${creditBarCls}" style="width:${Math.max(stats.estTotalCredits > 0 ? 1.5 : 0, stats.creditPct)}%"></div></div>
+      </div>
+      <div class="usage-meter">
+        <div class="usage-meter-top">
+          <span>Est. Cloudinary Storage</span>
+          <span class="mono"><strong>${stats.storageMB.toFixed(2)} MB</strong> / 25 GB (${stats.cloudinaryCount} asset${stats.cloudinaryCount === 1 ? "" : "s"}${stats.estimatedCount > 0 ? ` · ${stats.estimatedCount} est.` : ""})</span>
+        </div>
+        <div class="usage-bar-track"><div class="usage-bar-fill ${storageBarCls}" style="width:${Math.max(stats.storageMB > 0 ? 1 : 0, stats.storagePct)}%"></div></div>
+      </div>
+    `;
+  }
+
+  const badgeHTML = live
+    ? `<span class="usage-live-badge">● Live (Cloudinary API)</span>`
+    : `<span class="usage-est-badge">Estimate</span>`;
+
+  const footnote = live
+    ? `Live server-side totals fetched via your Apps Script${live.lastUpdated ? ` · Updated ${escHtml(live.lastUpdated)}` : ""}.`
+    : state.cloudinaryLiveError
+      ? escHtml(state.cloudinaryLiveError)
+      : `Client-side estimate from stored asset sizes (~130 KB fallback). To show actual Cloudinary credits/storage/bandwidth, add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY &amp; CLOUDINARY_API_SECRET to Apps Script → Script Properties (see Section 6).`;
+
   box.innerHTML = `
     <div class="usage-header">
-      <strong style="font-size:12.5px;">Cloudinary Free Tier Usage (Dynamic Estimate)</strong>
-      <a href="https://console.cloudinary.com/app/settings/billing" target="_blank" rel="noopener" style="font-size:11.5px; font-weight:600;">Exact Billing Console ↗</a>
-    </div>
-    <div class="usage-meter">
-      <div class="usage-meter-top">
-        <span>Est. Monthly Credits</span>
-        <span class="mono"><strong>${stats.estTotalCredits.toFixed(2)}</strong> / ${stats.creditLimit} (${stats.creditsRemaining.toFixed(2)} left · ${stats.creditPct}%)</span>
+      <div style="display:flex; align-items:center; gap:7px; flex-wrap:wrap;">
+        <strong style="font-size:12.5px;">Cloudinary Free Tier Usage</strong>
+        ${badgeHTML}
       </div>
-      <div class="usage-bar-track"><div class="usage-bar-fill ${creditBarCls}" style="width:${Math.max(stats.estTotalCredits > 0 ? 1.5 : 0, stats.creditPct)}%"></div></div>
-    </div>
-    <div class="usage-meter">
-      <div class="usage-meter-top">
-        <span>Est. Cloudinary Storage</span>
-        <span class="mono"><strong>${stats.storageMB.toFixed(2)} MB</strong> / 25 GB (${stats.cloudinaryCount} asset${stats.cloudinaryCount === 1 ? "" : "s"}${stats.estimatedCount > 0 ? ` · ${stats.estimatedCount} est.` : ""})</span>
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <button id="btn-refresh-cloud-usage" class="btn btn-xs" type="button" ${state.cloudinaryLiveLoading ? "disabled" : ""}>${state.cloudinaryLiveLoading ? "⏳ Loading..." : "↻ Refresh Live Usage"}</button>
+        <a href="https://console.cloudinary.com/app/settings/billing" target="_blank" rel="noopener" style="font-size:11.5px; font-weight:600;">Console ↗</a>
       </div>
-      <div class="usage-bar-track"><div class="usage-bar-fill ${storageBarCls}" style="width:${Math.max(stats.storageMB > 0 ? 1 : 0, stats.storagePct)}%"></div></div>
     </div>
+    ${metersHTML}
     <div style="font-size:11.5px; font-weight:700; color:var(--ink-secondary); margin-top:8px;">Photo Host Breakdown (${stats.totalPhotos} unique photos)</div>
     <div class="usage-host-strip" title="Cloudinary / GitHub WebP / External Proxy / Inline">
       <div class="usage-seg-cloud" style="width:${cloudW}%"></div>
@@ -473,8 +739,8 @@ function renderCloudinaryUsageUI() {
       <span><span class="usage-dot" style="background:#d97706;"></span>External Proxy: <strong>${stats.externalCount}</strong></span>
       ${stats.inlineCount ? `<span><span class="usage-dot" style="background:#7c3aed;"></span>Inline: <strong>${stats.inlineCount}</strong></span>` : ""}
     </div>
-    <div style="font-size:10.5px; color:var(--ink-muted); margin-top:6px;">
-      Client-side estimate from your stored asset sizes (~130 KB fallback for older assets) + ~2 transforms/photo. Browser apps cannot hold your API Secret, so check the Billing Console link above for exact server-side totals.
+    <div style="font-size:10.5px; color:${!live && state.cloudinaryLiveError ? "var(--accent-ink)" : "var(--ink-muted)"}; margin-top:6px;">
+      ${footnote}
     </div>
   `;
 }
@@ -890,49 +1156,137 @@ function getColCount() {
   return state.columnsMode === "detailed" ? 18 : 11;
 }
 
+function saveColWidths() {
+  localStorage.setItem("wl_col_widths_v1", JSON.stringify(state.colWidths));
+}
+
 function renderTableHeader() {
   const isDetailed = state.columnsMode === "detailed";
-  const checkTh = `<th class="col-check"><input id="wl-select-all" type="checkbox" aria-label="Select all on page" /></th>`;
-  if (isDetailed) {
-    $("wl-thead").innerHTML = `
-      <tr>
-        ${checkTh}
-        <th style="width:64px;">#ID</th>
-        <th style="width:56px;">Photo</th>
-        <th style="min-width:190px;">Model &amp; Colorway</th>
-        <th style="min-width:205px;">Grade &amp; Condition</th>
-        <th style="min-width:125px;">Date &amp; Proxy</th>
-        <th class="col-num">JP Price</th>
-        <th class="col-num">Unit HK$</th>
-        <th class="col-num">Ex.Rate</th>
-        <th class="col-num">Fee</th>
-        <th class="col-num">Tax</th>
-        <th class="col-num">Local</th>
-        <th class="col-num">Intl</th>
-        <th class="col-num">Disc</th>
-        <th class="col-num col-total-cost">Total Cost</th>
-        <th style="min-width:105px;">Status</th>
-        <th class="col-num">Sales / Profit</th>
-        <th style="text-align:right; width:90px;">Actions</th>
-      </tr>
-    `;
-  } else {
-    $("wl-thead").innerHTML = `
-      <tr>
-        ${checkTh}
-        <th style="width:64px;">#ID</th>
-        <th style="width:58px;">Photo</th>
-        <th style="min-width:220px;">Model &amp; Colorway</th>
-        <th style="min-width:240px;">Grade &amp; Condition</th>
-        <th style="min-width:140px;">Date &amp; Proxy</th>
-        <th class="col-num" style="min-width:130px;">JP / Paid HK$</th>
-        <th class="col-num col-total-cost" style="white-space:nowrap;">Total Cost</th>
-        <th style="min-width:110px;">Status</th>
-        <th class="col-num" style="min-width:115px;">Sales / Profit</th>
-        <th style="text-align:right; width:92px;">Actions</th>
-      </tr>
-    `;
-  }
+  const modeKey = isDetailed ? "detailed" : "compact";
+  const savedWidths = state.colWidths[modeKey] || {};
+  const hasCustom = Object.keys(savedWidths).length > 0;
+  const tableEl = document.querySelector("#wl-table-shell table.data-table");
+  if (tableEl) tableEl.classList.toggle("has-custom-widths", hasCustom);
+
+  const cols = isDetailed
+    ? [
+        { key: "id", label: "#ID", cls: "", style: "width:64px;" },
+        { key: "photo", label: "Photo", cls: "", style: "width:56px;" },
+        { key: "model", label: "Model &amp; Colorway", cls: "", style: "min-width:190px;" },
+        { key: "cond", label: "Grade &amp; Condition", cls: "", style: "min-width:205px;" },
+        { key: "date", label: "Date &amp; Proxy", cls: "", style: "min-width:125px;" },
+        { key: "jp", label: "JP Price", cls: "col-num", style: "" },
+        { key: "unit", label: "Unit HK$", cls: "col-num", style: "" },
+        { key: "fx", label: "Ex.Rate", cls: "col-num", style: "" },
+        { key: "fee", label: "Fee", cls: "col-num", style: "" },
+        { key: "tax", label: "Tax", cls: "col-num", style: "" },
+        { key: "local", label: "Local", cls: "col-num", style: "" },
+        { key: "intl", label: "Intl", cls: "col-num", style: "" },
+        { key: "disc", label: "Disc", cls: "col-num", style: "" },
+        { key: "total", label: "Total Cost", cls: "col-num col-total-cost", style: "" },
+        { key: "status", label: "Status", cls: "", style: "min-width:105px;" },
+        { key: "sales", label: "Sales / Profit", cls: "col-num", style: "" },
+        { key: "actions", label: "Actions", cls: "", style: "text-align:right; width:90px;", noResize: true }
+      ]
+    : [
+        { key: "id", label: "#ID", cls: "", style: "width:64px;" },
+        { key: "photo", label: "Photo", cls: "", style: "width:58px;" },
+        { key: "model", label: "Model &amp; Colorway", cls: "", style: "min-width:220px;" },
+        { key: "cond", label: "Grade &amp; Condition", cls: "", style: "min-width:240px;" },
+        { key: "date", label: "Date &amp; Proxy", cls: "", style: "min-width:140px;" },
+        { key: "jp", label: "JP / Paid HK$", cls: "col-num", style: "min-width:130px;" },
+        { key: "total", label: "Total Cost", cls: "col-num col-total-cost", style: "white-space:nowrap;" },
+        { key: "status", label: "Status", cls: "", style: "min-width:110px;" },
+        { key: "sales", label: "Sales / Profit", cls: "col-num", style: "min-width:115px;" },
+        { key: "actions", label: "Actions", cls: "", style: "text-align:right; width:92px;", noResize: true }
+      ];
+
+  const checkTh = `<th class="col-check" data-col-key="check"><input id="wl-select-all" type="checkbox" aria-label="Select all on page" /></th>`;
+  const ths = cols
+    .map((c) => {
+      const customW = Number(savedWidths[c.key]) || 0;
+      const wStyle = customW ? `width:${customW}px; min-width:${customW}px; max-width:${customW}px;` : c.style;
+      const resizer = c.noResize
+        ? ""
+        : `<span class="col-resizer" data-col-resize="${c.key}" title="Drag to resize · Double-click to reset column"></span>`;
+      return `<th class="${c.cls}" data-col-key="${c.key}" style="${wStyle}">${c.label}${resizer}</th>`;
+    })
+    .join("");
+
+  $("wl-thead").innerHTML = `<tr>${checkTh}${ths}</tr>`;
+}
+
+function initColumnResizing() {
+  const thead = $("wl-thead");
+  if (!thead) return;
+
+  thead.addEventListener("dblclick", (e) => {
+    const handle = e.target.closest("[data-col-resize]");
+    if (!handle) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const key = handle.dataset.colResize;
+    const modeKey = state.columnsMode === "detailed" ? "detailed" : "compact";
+    if (state.colWidths[modeKey] && key in state.colWidths[modeKey]) {
+      delete state.colWidths[modeKey][key];
+      saveColWidths();
+      renderTableHeader();
+      toast("Reset column width.", "info");
+    }
+  });
+
+  thead.addEventListener("mousedown", (e) => {
+    const handle = e.target.closest("[data-col-resize]");
+    if (!handle) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const th = handle.closest("th[data-col-key]");
+    const tableEl = th?.closest("table.data-table");
+    if (!th || !tableEl) return;
+
+    const modeKey = state.columnsMode === "detailed" ? "detailed" : "compact";
+    if (!state.colWidths[modeKey]) state.colWidths[modeKey] = {};
+
+    // Snapshot current rendered widths before locking table-layout: fixed so no other column jumps
+    thead.querySelectorAll("th[data-col-key]").forEach((el) => {
+      const k = el.dataset.colKey;
+      if (k === "check") return;
+      if (!state.colWidths[modeKey][k]) {
+        state.colWidths[modeKey][k] = Math.round(el.getBoundingClientRect().width);
+      }
+      const w = state.colWidths[modeKey][k];
+      el.style.width = `${w}px`;
+      el.style.minWidth = `${w}px`;
+      el.style.maxWidth = `${w}px`;
+    });
+    tableEl.classList.add("has-custom-widths");
+
+    const key = handle.dataset.colResize;
+    const startX = e.clientX;
+    const startW = th.getBoundingClientRect().width;
+    handle.classList.add("is-resizing");
+    document.body.classList.add("is-col-resizing");
+
+    const onMove = (ev) => {
+      const nextW = Math.max(46, Math.round(startW + (ev.clientX - startX)));
+      th.style.width = `${nextW}px`;
+      th.style.minWidth = `${nextW}px`;
+      th.style.maxWidth = `${nextW}px`;
+      state.colWidths[modeKey][key] = nextW;
+    };
+
+    const onUp = () => {
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      handle.classList.remove("is-resizing");
+      document.body.classList.remove("is-col-resizing");
+      saveColWidths();
+    };
+
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  });
 }
 
 function buildCompactCostStackHTML(w) {
@@ -3801,7 +4155,12 @@ function switchTab(tabName) {
     btn.classList.toggle("active", btn.dataset.tab === tabName);
   });
   if (tabName === "labels") renderLabelsView();
-  if (tabName === "settings") renderCloudinaryUsageUI();
+  if (tabName === "settings") {
+    renderCloudinaryUsageUI();
+    if (state.settings.listingFetcherUrl && !state.cloudinaryLiveUsage && !state.cloudinaryLiveLoading) {
+      refreshLiveCloudinaryUsage({ silent: true });
+    }
+  }
 }
 
 // ==================== GALLERY, BACKUP & CLIPBOARD HELPERS ====================
@@ -3900,6 +4259,75 @@ function wireEvents() {
   $("btn-google-signin").addEventListener("click", handleSignIn);
   $("btn-signout").addEventListener("click", () => signOut(auth));
   $("btn-theme-toggle").addEventListener("click", toggleTheme);
+  $("btn-theme-palette").addEventListener("click", (e) => openThemePopover(e.currentTarget));
+  $("btn-close-theme-popover").addEventListener("click", () => $("theme-popover").classList.add("hidden"));
+  $("tp-light-presets").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tp-light]");
+    if (!btn) return;
+    state.themePalette.lightPreset = btn.dataset.tpLight;
+    state.themePalette.lightTopbar = "";
+    state.themePalette.lightThead = "";
+    localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
+    applyTheme("light");
+    renderThemePopover();
+  });
+  $("tp-dark-presets").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-tp-dark]");
+    if (!btn) return;
+    state.themePalette.darkPreset = btn.dataset.tpDark;
+    state.themePalette.darkTopbar = "";
+    state.themePalette.darkThead = "";
+    localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
+    applyTheme("dark");
+    renderThemePopover();
+  });
+  $("tp-topbar-color").addEventListener("input", (e) => {
+    const mode = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    if (mode === "dark") state.themePalette.darkTopbar = e.target.value;
+    else state.themePalette.lightTopbar = e.target.value;
+    localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
+    applyThemePalette();
+  });
+  $("tp-thead-color").addEventListener("input", (e) => {
+    const mode = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    if (mode === "dark") state.themePalette.darkThead = e.target.value;
+    else state.themePalette.lightThead = e.target.value;
+    localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
+    applyThemePalette();
+  });
+  $("btn-tp-reset").addEventListener("click", () => {
+    const mode = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    if (mode === "dark") {
+      state.themePalette.darkPreset = DEFAULT_THEME_PALETTE.darkPreset;
+      state.themePalette.darkTopbar = "";
+      state.themePalette.darkThead = "";
+    } else {
+      state.themePalette.lightPreset = DEFAULT_THEME_PALETTE.lightPreset;
+      state.themePalette.lightTopbar = "";
+      state.themePalette.lightThead = "";
+    }
+    localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
+    applyThemePalette();
+    renderThemePopover();
+    toast("Reset theme colors to default.", "info");
+  });
+  $("btn-tp-save").addEventListener("click", async () => {
+    try {
+      const uiThemeConfig = { ...state.themePalette };
+      const before = cloneDoc(state.settings);
+      const after = { ...cloneDoc(state.settings), uiThemeConfig };
+      localStorage.setItem("wl_theme_palette_v1", JSON.stringify(uiThemeConfig));
+      await commitTrackedChange({
+        actionType: "Settings",
+        summary: "Updated Theme & Color Studio palette",
+        settingsChange: { before, after }
+      });
+      $("theme-popover").classList.add("hidden");
+      toast("Theme colors saved & synced!", "success");
+    } catch (err) {
+      toast(`Failed to save theme: ${err.message}`, "error");
+    }
+  });
 
   // Topbar Undo / Redo
   $("btn-undo").addEventListener("click", performUndo);
@@ -3995,6 +4423,41 @@ function wireEvents() {
     $("btn-cols-compact").classList.remove("active");
     renderWatchesView();
   });
+
+  // Row density, Scroll Box, Expand/Collapse All Batches & Column Resizing
+  [
+    ["btn-rows-compact", "compact"],
+    ["btn-rows-normal", "normal"],
+    ["btn-rows-expand", "expand"]
+  ].forEach(([btnId, mode]) => {
+    $(btnId).addEventListener("click", () => {
+      state.rowDensity = mode;
+      localStorage.setItem("wl_row_density", mode);
+      applyTableLayoutPreferences();
+    });
+  });
+  $("btn-toggle-scroll-rows").addEventListener("click", () => {
+    state.scrollBoxMode = !state.scrollBoxMode;
+    localStorage.setItem("wl_scroll_box", state.scrollBoxMode ? "1" : "0");
+    applyTableLayoutPreferences();
+  });
+  $("btn-toggle-all-batches").addEventListener("click", () => {
+    const allBatches = getSortedBatchList();
+    if (!allBatches.length) return;
+    const allCollapsed = allBatches.every((b) => state.collapsedBatches.has(b));
+    if (allCollapsed) state.collapsedBatches.clear();
+    else allBatches.forEach((b) => state.collapsedBatches.add(b));
+    renderWatchesView();
+    applyTableLayoutPreferences();
+  });
+  $("btn-reset-col-widths").addEventListener("click", () => {
+    const modeKey = state.columnsMode === "detailed" ? "detailed" : "compact";
+    state.colWidths[modeKey] = {};
+    saveColWidths();
+    renderTableHeader();
+    toast("Reset column widths to defaults.", "info");
+  });
+  initColumnResizing();
 
   $("btn-reset-filters").addEventListener("click", () => {
     state.filters = { ...state.filters, search: "", batch: "", status: "", proxy: "", condition: "", color: "", sort: "batch-desc", page: 1 };
@@ -4641,6 +5104,7 @@ function wireEvents() {
       $("note-popover").classList.add("hidden");
       $("cost-popover").classList.add("hidden");
       $("bk-split-popover").classList.add("hidden");
+      $("theme-popover")?.classList.add("hidden");
       if (state.activeDrawer) closeDrawer();
       return;
     }
@@ -5241,6 +5705,12 @@ function wireEvents() {
     }
   });
 
+  $("cloudinary-usage-box").addEventListener("click", (e) => {
+    if (e.target.closest("#btn-refresh-cloud-usage")) {
+      refreshLiveCloudinaryUsage({ silent: false });
+    }
+  });
+
   $("btn-save-fetcher").addEventListener("click", async () => {
     const newSettings = { listingFetcherUrl: $("set-fetcher-url").value.trim() };
     try {
@@ -5251,7 +5721,12 @@ function wireEvents() {
         summary: "Updated Letao / Yahoo Fetcher URL",
         settingsChange: { before, after }
       });
+      state.cloudinaryLiveUsage = null;
+      state.cloudinaryLiveError = "";
       toast("Fetcher URL saved & synced!", "success");
+      if (newSettings.listingFetcherUrl) {
+        refreshLiveCloudinaryUsage({ silent: true });
+      }
     } catch (err) {
       toast(`Save failed: ${err.message}`, "error");
     }

@@ -1,7 +1,32 @@
 // Shared domain constants matching the user's G-Shock Watch List & Band&Bezel workflow
 
-export const APP_VERSION = "v2.5.0";
+export const APP_VERSION = "v2.6.0";
 export const APP_BUILD_DATE = "2026-12-28";
+
+export const LIGHT_THEME_PRESETS = [
+  { id: "gshock-navy", name: "G-Shock Navy & Gold", topbar: "#0f2240", topbarEnd: "#1e3a5f", thead: "#dce8fb", accent: "#f59e0b" },
+  { id: "ocean-cobalt", name: "Ocean Cobalt", topbar: "#1d4ed8", topbarEnd: "#1e3a8a", thead: "#dbeafe", accent: "#f59e0b" },
+  { id: "emerald-tactical", name: "Tactical Emerald", topbar: "#0f766e", topbarEnd: "#115e59", thead: "#d1fae5", accent: "#f59e0b" },
+  { id: "crimson-carbon", name: "Crimson Carbon", topbar: "#881337", topbarEnd: "#4c0519", thead: "#ffe4e6", accent: "#f59e0b" },
+  { id: "amber-slate", name: "Amber Slate", topbar: "#292524", topbarEnd: "#44403c", thead: "#fef3c7", accent: "#f59e0b" },
+  { id: "classic-snow", name: "Classic Snow", topbar: "#ffffff", topbarEnd: "#ffffff", thead: "#f8fafc", accent: "#0f172a" }
+];
+
+export const DARK_THEME_PRESETS = [
+  { id: "gshock-black-red", name: "G-Shock Black & Red", topbar: "#0b0b0f", topbarEnd: "#1a0b0f", thead: "#1d1014", accent: "#e11d2e", darkScheme: "black-red" },
+  { id: "midnight-blue", name: "Midnight Blue", topbar: "#121824", topbarEnd: "#121824", thead: "#182132", accent: "#2563eb", darkScheme: "midnight" },
+  { id: "stealth-olive", name: "Rangeman Olive", topbar: "#111813", topbarEnd: "#1a241c", thead: "#1b261d", accent: "#f59e0b", darkScheme: "olive" }
+];
+
+export function isColorDark(hex) {
+  const s = String(hex || "").trim().replace(/^#/, "");
+  if (!/^[0-9a-f]{3}([0-9a-f]{3})?$/i.test(s)) return false;
+  const full = s.length === 3 ? s.split("").map((c) => c + c).join("") : s;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.56;
+}
 
 export const CONDITION_GROUPS = {
   completeness: {
