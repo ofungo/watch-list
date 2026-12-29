@@ -193,6 +193,7 @@ export async function syncPhotosListToCloudinary(urls, settings, options = {}) {
   const {
     includeGithub = false,
     urlCache = new Map(),
+    inFlight = new Map(),
     baseHref = GITHUB_PAGES_PHOTOS_BASE,
     concurrency = 3,
     onStatus
@@ -205,8 +206,6 @@ export async function syncPhotosListToCloudinary(urls, settings, options = {}) {
   let failedCount = 0;
   let addedBytes = 0;
 
-  // Deduplicate in-flight promises for identical fetch URLs within the same batch
-  const inFlight = new Map();
   let cursor = 0;
   const workerCount = Math.max(1, Math.min(concurrency, list.length || 1));
 

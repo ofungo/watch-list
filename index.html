@@ -6,6 +6,8 @@
   <title>G-Shock Watch List — Collection, Sales & Label Manager</title>
   <meta name="description" content="Personal G-Shock watch inventory, proxy cost calculator, bulk batch importer, Band & Bezel tracker, and A4 cut-out label printer." />
   <meta name="theme-color" content="#0f172a" />
+  <link rel="icon" type="image/png" href="./assets/gshock-app-icon.png" />
+  <link rel="apple-touch-icon" href="./assets/gshock-app-icon.png" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -17,11 +19,7 @@
   <section id="auth-screen" class="auth-screen">
     <div class="auth-card">
       <div class="auth-logo" aria-hidden="true">
-        <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon>
-          <circle cx="12" cy="12" r="5"></circle>
-          <polyline points="12 9.5 12 12 13.8 13.2"></polyline>
-        </svg>
+        <img src="./assets/gshock-icon.png" alt="G-Shock Watch List" />
       </div>
       <h1>G-Shock Watch List</h1>
       <p>Widescreen collection vault, proxy cost calculator, bulk batch importer, Band &amp; Bezel tracker, and A4 label printer.</p>
@@ -32,7 +30,7 @@
       <div id="auth-error" class="auth-error hidden"></div>
       <div class="auth-meta">
         Protected by Cloud Firestore Security Rules · Authorized owner only
-        <div style="margin-top:8px;"><span id="auth-version-badge" class="version-badge mono">v2.6.0</span></div>
+        <div style="margin-top:8px;"><span id="auth-version-badge" class="version-badge mono">v2.7.0</span></div>
       </div>
     </div>
   </section>
@@ -43,14 +41,10 @@
       <div class="topbar-inner">
         <div class="brand">
           <div class="brand-mark">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"></polygon>
-              <circle cx="12" cy="12" r="4.5"></circle>
-              <polyline points="12 10 12 12 13.5 13"></polyline>
-            </svg>
+            <img src="./assets/gshock-icon.png" alt="G-Shock Watch List" />
           </div>
           <span>Watch List</span>
-          <span id="app-version-badge" class="version-badge mono" title="Watch List v2.6.0 · Built 2026-12-28">v2.6.0</span>
+          <span id="app-version-badge" class="version-badge mono" title="Watch List v2.7.0 · Built 2026-12-29">v2.7.0</span>
         </div>
 
         <nav class="nav-tabs" aria-label="Primary navigation">
@@ -151,24 +145,33 @@
               <input id="wl-group-batches" type="checkbox" checked /> Group by Batch
             </label>
 
-            <div class="segmented" role="group" aria-label="Columns density">
-              <button id="btn-cols-compact" class="active" type="button" title="Clean 3-column prices with hover breakdown">Compact</button>
-              <button id="btn-cols-detailed" type="button" title="All 8 inline-editable fee/tax/shipping columns">Detailed</button>
+            <div class="tb-group" role="group" aria-label="Columns density">
+              <span class="tb-group-label">Cols</span>
+              <div class="segmented">
+                <button id="btn-cols-compact" class="active" type="button" title="Clean 3-column prices with hover breakdown">Summary</button>
+                <button id="btn-cols-detailed" type="button" title="All 8 inline-editable fee/tax/shipping columns">All Costs</button>
+              </div>
             </div>
 
-            <div class="segmented" role="group" aria-label="Layout toggle">
-              <button id="btn-view-table" class="active" type="button">Table</button>
-              <button id="btn-view-grid" type="button">Cards</button>
+            <div class="tb-group" role="group" aria-label="Layout toggle">
+              <span class="tb-group-label">View</span>
+              <div class="segmented">
+                <button id="btn-view-table" class="active" type="button">Table</button>
+                <button id="btn-view-grid" type="button">Cards</button>
+              </div>
             </div>
           </div>
 
           <div class="toolbar-row" style="justify-content: space-between;">
             <div id="wl-result-meta" style="font-size:12px; color:var(--ink-secondary); font-weight:600;"></div>
             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-              <div class="segmented segmented-xs" role="group" aria-label="Row height density">
-                <button id="btn-rows-compact" type="button" title="Compact rows (fits more on screen)">Compact</button>
-                <button id="btn-rows-normal" class="active" type="button" title="Normal row spacing">Normal</button>
-                <button id="btn-rows-expand" type="button" title="Expanded rows with larger thumbnails">Expand</button>
+              <div class="tb-group" role="group" aria-label="Row height density">
+                <span class="tb-group-label">Rows</span>
+                <div class="segmented segmented-xs">
+                  <button id="btn-rows-compact" type="button" title="Tight row spacing (46px thumbs, fits more on screen)">Tight</button>
+                  <button id="btn-rows-normal" class="active" type="button" title="Standard row spacing (60px thumbs)">Standard</button>
+                  <button id="btn-rows-expand" type="button" title="Tall expanded rows (82px thumbs)">Tall</button>
+                </div>
               </div>
               <button id="btn-toggle-scroll-rows" class="btn btn-xs" type="button" title="Pin table header and scroll rows inside a scrollable box">⇅ Scroll Box</button>
               <button id="btn-toggle-all-batches" class="btn btn-xs" type="button" title="Collapse or expand all batch groups">▸ Collapse All</button>
@@ -210,7 +213,8 @@
             <button id="btn-bulk-apply-status" class="btn btn-xs btn-accent" type="button">Apply Status</button>
             <button id="btn-open-bulk-edit" class="btn btn-xs btn-blue" type="button">✎ Bulk Edit…</button>
             <button id="btn-bulk-labels" class="btn btn-xs" type="button">🖨 Labels</button>
-            <button id="btn-bulk-fetch-details" class="btn btn-xs" type="button" title="Fetch Date, Model &amp; all seller photos from Letao/Yahoo link">🔍 Fetch Details</button>
+            <button id="btn-bulk-fetch-meta" class="btn btn-xs" type="button" title="Fetch Purchase Date &amp; Model No. only (0 Cloudinary photo uploads)">📅 Date &amp; Model</button>
+            <button id="btn-bulk-fetch-details" class="btn btn-xs" type="button" title="Fetch Purchase Date, Model No. &amp; all seller photos (skips watches already synced with multi-photo gallery)">📷 Fetch All</button>
             <button id="btn-bulk-sync-photos" class="btn btn-xs" type="button" title="Upload external Yahoo/proxy photos to Cloudinary">☁ Sync Photos</button>
             <button id="btn-bulk-delete" class="btn btn-xs btn-danger" type="button">🗑 Delete</button>
           </div>
@@ -577,7 +581,7 @@
       </div>
       <div class="modal-body">
         <!-- Batch Header Info -->
-        <div class="section-box">
+        <div class="bk-config-card">
           <div class="form-grid-4">
             <div class="field">
               <label for="bk-batch">Target Batch ID # *</label>
@@ -601,7 +605,7 @@
               </select>
             </div>
           </div>
-          <div class="form-grid-3" style="margin-top:10px;">
+          <div class="bk-intl-bar">
             <div class="field">
               <label for="bk-intl-total">Total Parcel Intl Shipping (HK$)</label>
               <input id="bk-intl-total" type="number" step="0.01" placeholder="e.g. 82.80" />
@@ -613,42 +617,48 @@
                 <option value="weight">Split Proportionally by Weight (kg)</option>
               </select>
             </div>
-            <div class="field" style="justify-content:flex-end;">
+            <div class="field bk-intl-action">
               <button id="btn-bk-recalc-intl" class="btn btn-sm" type="button">Apply Intl Shipping Split</button>
             </div>
           </div>
         </div>
 
         <!-- Input Methods: Paste Table OR Upload Screenshot/PDF -->
-        <div class="ocr-box">
-          <div class="section-box-title" style="margin-bottom:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
-            <span style="display:inline-flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <div class="bk-feed-card">
+          <div class="bk-feed-head">
+            <span class="bk-feed-title">
               <span>Step 1: Feed Your Monthly Funbid / Buyee Shipment Table</span>
               <span id="bk-format-badge" class="chip chip-blue" style="text-transform:none;">Parser: Funbid</span>
             </span>
-            <span id="bk-status-msg" style="font-weight:700; text-transform:none;"></span>
+            <span id="bk-status-msg" class="bk-status-msg"></span>
           </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
-            <label class="btn btn-accent btn-sm" style="cursor:pointer;">
-              📄 Upload Funbid / Buyee Screenshot or PDF
-              <input id="bk-file-input" type="file" accept="image/*,.pdf,application/pdf" class="hidden" />
-            </label>
-            <button id="btn-bk-fetch-all" class="btn btn-blue btn-sm" type="button" title="Fetch Purchase Date (結束時間), Model No., and all seller photos via Apps Script Fetcher">🔍 Fetch Date, Model &amp; Photos</button>
-            <button id="btn-bk-add-row" class="btn btn-sm" type="button">+ Add Manual Row</button>
+
+          <div id="bk-paste-zone" contenteditable="true" class="bk-paste-zone">
+            👉 Click here and press <strong>Ctrl+V</strong> after copying your Funbid parcel table directly from the website (preserves thumbnails, item IDs like q1245534401 + item links, weights, HKD + JPY prices, fees, taxes &amp; discounts automatically!). Also accepts <strong>Option 6A Bookmarklet</strong> paste!
+          </div>
+
+          <div class="bk-toolbar-actions">
+            <div class="bk-toolbar-left">
+              <label class="btn btn-accent btn-sm" style="cursor:pointer;">
+                📄 Upload Screenshot / PDF
+                <input id="bk-file-input" type="file" accept="image/*,.pdf,application/pdf" class="hidden" />
+              </label>
+              <button id="btn-bk-fetch-meta" class="btn btn-sm" type="button" title="Fetch Purchase Date (結束時間) &amp; Model No. only (0 Cloudinary photo uploads)">📅 Date &amp; Model</button>
+              <button id="btn-bk-fetch-all" class="btn btn-blue btn-sm" type="button" title="Fetch Purchase Date (結束時間), Model No., and all seller photos via Apps Script Fetcher">📷 Fetch All</button>
+              <button id="btn-bk-add-row" class="btn btn-sm" type="button">+ Add Manual Row</button>
+            </div>
             <button id="btn-bk-clear" class="btn btn-ghost btn-sm" type="button">Clear Staging Rows</button>
+          </div>
+
+          <div class="bk-options-bar">
             <label class="bk-toggle-inline" title="Auto-divide Local Shipping &amp; Fee equally and Discount proportionally by Paid HK$ when multiple Funbid rows share the same HK# order">
               <input id="bk-auto-shared" type="checkbox" checked />
               <span>Auto-split shared Funbid orders (same HK#)</span>
             </label>
-          </div>
-          <div style="display:flex; gap:14px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
-            <label class="bk-toggle-inline" style="margin-left:0;" title="Automatically upload external Yahoo/Funbid photo URLs to Cloudinary (upgraded to full-res) when saving">
+            <label class="bk-toggle-inline" title="Automatically upload external Yahoo/Funbid photo URLs to Cloudinary (upgraded to full-res) when saving">
               <input id="bk-auto-cloudinary" type="checkbox" checked />
               <span>Auto-sync photos to Cloudinary on Save (prevents Yahoo 120-day expiry)</span>
             </label>
-          </div>
-          <div id="bk-paste-zone" contenteditable="true" style="min-height:50px; max-height:84px; overflow:auto; background:var(--surface); border:1.5px dashed var(--brand-blue); border-radius:7px; padding:8px 12px; font-size:12.5px; color:var(--ink-secondary); outline:none;">
-            👉 Or click here and press <strong>Ctrl+V</strong> after copying your Funbid parcel table directly from the website (preserves thumbnails, item IDs like q1245534401 + item links, weights, HKD + JPY prices, fees, taxes &amp; discounts automatically!). Also accepts <strong>Option 6A Bookmarklet</strong> paste!
           </div>
         </div>
 
@@ -820,7 +830,8 @@
                   Upload / Take Photo(s)
                   <input id="wf-photo-file" type="file" accept="image/*" multiple class="hidden" />
                 </label>
-                <button id="btn-wf-fetch-link" class="btn btn-blue btn-xs" type="button" title="Fetch Date, Model &amp; all seller photos from listing URL">🔍 Fetch All from Link</button>
+                <button id="btn-wf-fetch-meta" class="btn btn-xs" type="button" title="Fetch Purchase Date &amp; Model No. only (0 Cloudinary photo uploads)">📅 Date &amp; Model</button>
+                <button id="btn-wf-fetch-link" class="btn btn-blue btn-xs" type="button" title="Fetch Date, Model &amp; all seller photos from listing URL">📷 Fetch All from Link</button>
                 <button id="btn-wf-paste-photos" class="btn btn-xs" type="button" title="Paste photos or Option 6A Bookmarklet JSON">📋 Paste Photos</button>
                 <span id="wf-upload-status" style="font-size:12px; color:var(--ink-secondary);"></span>
               </div>

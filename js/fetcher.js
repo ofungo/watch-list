@@ -2,20 +2,22 @@
 // Extracts Purchase Date (結束時間 in HK time), Casio/G-Shock Model No., and variable 1..N high-res photos.
 
 const MODEL_PREFIXES = [
-  "MTG", "MRG", "GWF", "GWG", "GWN", "GWB", "GWX", "GWM", "GWS",
-  "DWE", "DWX", "GAE", "GAB", "GAS", "GAW", "GBD", "GBX", "GLS", "GLX",
+  "MTG", "MRG", "GWF", "GWG", "GWN", "GWB", "GWX", "GWM", "GWS", "GWA", "GCW", "GRB",
+  "DWE", "DWX", "DWH", "DWB", "GAE", "GAB", "GAS", "GAW", "GBD", "GBX", "GLS", "GLX",
   "GMA", "GMB", "GMN", "GMS", "GMW", "GPW", "GPR", "GST", "GXW",
-  "AWG", "AWM", "BGA", "BGD", "BGW", "PRT", "PRW", "PRG", "SGW",
-  "MDV", "EFR", "EFS", "OCW", "DBC",
-  "DW", "GW", "GA", "GB", "GD", "GF", "GL", "GM", "GN", "GR", "GS", "GX",
-  "AW", "BG", "EF", "CA", "G"
+  "AWG", "AWM", "BGA", "BGD", "BGW", "BGR", "BGT", "BLX",
+  "PRT", "PRW", "PRG", "PAW", "PAG", "SGW",
+  "MDV", "EFR", "EFS", "OCW", "DBC", "WVA", "LCW", "LIW",
+  "DW", "GW", "GA", "GB", "GD", "GF", "GG", "GL", "GM", "GN", "GR", "GS", "GT", "GX",
+  "AW", "BG", "EF", "CA", "WV", "AQ", "MQ", "G"
 ];
 
-const MODEL_EXTRACT_RE = new RegExp(
+const MODEL_EXTRACT_GLOBAL_RE = new RegExp(
   `(?<![A-Z0-9])(${MODEL_PREFIXES.join("|")})[-\\s]?([A-Z]?\\d{2,4}[A-Z]{0,4}(?:-[0-9A-Z]{1,6})?)(?![A-Z0-9])`,
-  "i"
+  "gi"
 );
 
+const YAHOO_AUCTION_ID_RE = /^[a-z]\d{8,12}$/i;
 const UI_NOISE_IMG_RE = /na_170x170|favicon|spacer|blank\.gif|logo|icon|badge|button|arrow|loading|banner|pixel\.|1x1/i;
 
 export function normalizeFullWidth(str) {
@@ -25,19 +27,42 @@ export function normalizeFullWidth(str) {
     .replace(/[－ー―–—−]/g, "-");
 }
 
+export function extractModelsFromTitle(title) {
+  const norm = normalizeFullWidth(title)
+    .replace(/\bMT-G\b/gi, "MTG")
+    .replace(/\bMR-G\b/gi, "MRG")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!norm) return [];
+
+  const out = [];
+  const seen = new Set();
+  MODEL_EXTRACT_GLOBAL_RE.lastIndex = 0;
+  let m;
+  while ((m = MODEL_EXTRACT_GLOBAL_RE.exec(norm)) !== null) {
+    const prefix = m[1].toUpperCase();
+    const rest = m[2].toUpperCase();
+    // Guard against bare G + year-like or non-watch tokens (e.g. "G 2026")
+    if (prefix === "G" && /^20\d{2}$/.test(rest)) continue;
+    const model = `${prefix}-${rest}`;
+    if (!seen.has(model)) {
+      seen.add(model);
+      out.push(model);
+    }
+  }
+  return out;
+}
+
 export function extractModelFromTitle(title) {
-  const norm = normalizeFullWidth(title).replace(/\s+/g, " ").trim();
-  if (!norm) return "";
+  return extractModelsFromTitle(title)[0] || "";
+}
 
-  const m = norm.match(MODEL_EXTRACT_RE);
-  if (!m) return "";
-
-  const prefix = m[1].toUpperCase();
-  const rest = m[2].toUpperCase();
-
-  // Guard against bare G + year-like or non-watch tokens (e.g. "G 2026")
-  if (prefix === "G" && /^20\d{2}$/.test(rest)) return "";
-  return `${prefix}-${rest}`;
+export function isPlaceholderModel(model, orderId = "") {
+  const m = String(model || "").trim();
+  if (!m) return true;
+  const o = String(orderId || "").trim();
+  if (o && m.toLowerCase() === o.toLowerCase()) return true;
+  return YAHOO_AUCTION_ID_RE.test(m);
 }
 
 export function parseLetaoEndDate(text) {
@@ -208,7 +233,8 @@ export async function fetchListingDetails(orderId, proxyUrl, fetcherUrl) {
     }
 
     const title = String(data.title || "").trim();
-    const model = String(data.model || extractModelFromTitle(title) || "").trim();
+    const models = extractModelsFromTitle(title);
+    const model = String(data.model || models[0] || "").trim();
     const purchaseDate = parseLetaoEndDate(data.purchaseDate || "");
     const photos = dedupeAndUpgradeUrls(Array.isArray(data.photos) ? data.photos : []);
     return {
@@ -217,6 +243,7 @@ export async function fetchListingDetails(orderId, proxyUrl, fetcherUrl) {
       source: String(data.source || ""),
       title,
       model,
+      models,
       purchaseDate,
       photos
     };
@@ -388,11 +415,28 @@ function handleCloudinaryUsage() {
 function extractFromHtml(html, out, srcLabel) {
   out.source = srcLabel;
   if (!out.title) {
-    var tM = html.match(/<h1[^>]*>([\\s\\S]*?)<\\/h1>/i) || html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
-    if (tM) {
-      var cleanTitle = tM[1].replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/\\s+/g, ' ').trim();
-      cleanTitle = cleanTitle.replace(/\\s*[-|｜].*?(?:Letao|樂淘|Yahoo!オークション).*$/i, '').trim();
-      if (cleanTitle && !/登入|login|樂淘/i.test(cleanTitle)) out.title = cleanTitle;
+    var candidates = [];
+    var h1Re = /<h1[^>]*>([\\s\\S]*?)<\\/h1>/gi, hm;
+    while ((hm = h1Re.exec(html)) !== null) candidates.push(hm[1]);
+    var ogM = html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)
+      || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i);
+    if (ogM) candidates.push(ogM[1]);
+    var mtM = html.match(/<meta[^>]+name=["']title["'][^>]+content=["']([^"']+)["']/i);
+    if (mtM) candidates.push(mtM[1]);
+    var tM = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
+    if (tM) candidates.push(tM[1]);
+
+    for (var ci = 0; ci < candidates.length; ci++) {
+      var cleanTitle = String(candidates[ci] || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+        .replace(/\\s+/g, ' ').trim()
+        .replace(/\\s*[-|｜].*?(?:Letao|樂淘|Yahoo!オークション).*$/i, '')
+        .trim();
+      if (cleanTitle && cleanTitle.length >= 4 && !/^(?:登入|login|樂淘|Letao|Yahoo!オークション)$/i.test(cleanTitle)) {
+        out.title = cleanTitle;
+        break;
+      }
     }
   }
 
@@ -415,16 +459,50 @@ function extractFromHtml(html, out, srcLabel) {
 
   var seen = {};
   out.photos.forEach(function(u) { seen[u] = 1; });
-  var imgRe = /https?:\\/\\/(?:auc-pctr\\.c\\.yimg\\.jp\\/i\\/)?(auctions\\.c\\.yimg\\.jp\\/images\\.auctions\\.yahoo\\.co\\.jp\\/[^"'\\s<>\\\\?]+)/gi;
-  var m;
-  while ((m = imgRe.exec(html)) !== null) {
-    var url = 'https://' + m[1];
-    if (/na_170x170|icon|logo|spacer/i.test(url)) continue;
+
+  // First try structured gallery JSON ("images": [...]) if present
+  var rawUrls = [];
+  var imgJsonRe = /"(?:images|ProductImage)"\\s*:\\s*(\\[[\\s\\S]{0,8000}?\\])/gi;
+  var jm;
+  while ((jm = imgJsonRe.exec(html)) !== null) {
+    var ur = /https?:\\/\\/(?:auc-pctr\\.c\\.yimg\\.jp\\/i\\/)?(auctions\\.c\\.yimg\\.jp\\/images\\.auctions\\.yahoo\\.co\\.jp\\/[^"'\\s<>\\\\?]+)/gi;
+    var u2;
+    while ((u2 = ur.exec(jm[1])) !== null) rawUrls.push('https://' + u2[1]);
+  }
+
+  // Otherwise scan full HTML and keep dominant /user/<hash>/ seller gallery to drop related-item ads
+  if (!rawUrls.length) {
+    var imgRe = /https?:\\/\\/(?:auc-pctr\\.c\\.yimg\\.jp\\/i\\/)?(auctions\\.c\\.yimg\\.jp\\/images\\.auctions\\.yahoo\\.co\\.jp\\/[^"'\\s<>\\\\?]+)/gi;
+    var m;
+    var allFound = [];
+    var hashCounts = {};
+    while ((m = imgRe.exec(html)) !== null) {
+      var url = 'https://' + m[1];
+      if (/na_170x170|icon|logo|spacer/i.test(url)) continue;
+      allFound.push(url);
+      var hMatch = url.match(/\\/user\\/([a-f0-9]{16,})\\//i);
+      if (hMatch) {
+        var hk = hMatch[1].toLowerCase();
+        hashCounts[hk] = (hashCounts[hk] || 0) + 1;
+      }
+    }
+    var bestHash = '';
+    var bestCount = 0;
+    for (var k in hashCounts) {
+      if (hashCounts[k] > bestCount) { bestCount = hashCounts[k]; bestHash = k; }
+    }
+    rawUrls = (bestHash && bestCount >= 2)
+      ? allFound.filter(function(u) { return u.toLowerCase().indexOf('/user/' + bestHash + '/') !== -1; })
+      : allFound;
+  }
+
+  rawUrls.forEach(function(url) {
+    if (/na_170x170|icon|logo|spacer/i.test(url)) return;
     if (!seen[url]) {
       seen[url] = 1;
       out.photos.push(url);
     }
-  }
+  });
 }
 
 function pad2(n) { return ('0' + Number(n)).slice(-2); }

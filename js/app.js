@@ -65,6 +65,7 @@ import {
 import {
   APPS_SCRIPT_FETCHER_CODE,
   extractModelFromTitle,
+  isPlaceholderModel,
   parseLetaoEndDate,
   fetchListingDetails,
   fetchLiveCloudinaryUsage,
@@ -1171,7 +1172,7 @@ function renderTableHeader() {
   const cols = isDetailed
     ? [
         { key: "id", label: "#ID", cls: "", style: "width:64px;" },
-        { key: "photo", label: "Photo", cls: "", style: "width:56px;" },
+        { key: "photo", label: "Photo", cls: "", style: "width:74px;" },
         { key: "model", label: "Model &amp; Colorway", cls: "", style: "min-width:190px;" },
         { key: "cond", label: "Grade &amp; Condition", cls: "", style: "min-width:205px;" },
         { key: "date", label: "Date &amp; Proxy", cls: "", style: "min-width:125px;" },
@@ -1190,7 +1191,7 @@ function renderTableHeader() {
       ]
     : [
         { key: "id", label: "#ID", cls: "", style: "width:64px;" },
-        { key: "photo", label: "Photo", cls: "", style: "width:58px;" },
+        { key: "photo", label: "Photo", cls: "", style: "width:74px;" },
         { key: "model", label: "Model &amp; Colorway", cls: "", style: "min-width:220px;" },
         { key: "cond", label: "Grade &amp; Condition", cls: "", style: "min-width:240px;" },
         { key: "date", label: "Date &amp; Proxy", cls: "", style: "min-width:140px;" },
@@ -1466,9 +1467,9 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
       <td>
         ${
           thumb
-            ? `<div class="thumb-wrap">
+            ? `<div class="thumb-wrap"${photos.length > 1 ? ` title="${photos.length} photos"` : ""}>
                 <img class="watch-thumb" src="${escHtml(thumb)}" data-gallery-watch="${escHtml(w.id)}" data-full="${escHtml(full)}" data-caption="${escHtml(displayName)}" data-sub="#${escHtml(w.batchId || "—")} · ${escHtml(formatHKD(w.totalCost))}" alt="${escHtml(displayName)}" loading="lazy" />
-                ${photos.length > 1 ? `<span class="thumb-count-badge">📷 ${photos.length}</span>` : ""}
+                ${photos.length > 1 ? `<span class="thumb-count-badge">${photos.length}</span>` : ""}
               </div>`
             : `<div class="watch-thumb-empty" data-gallery-watch="${escHtml(w.id)}" style="cursor:pointer;" title="Click to add photos">No<br/>Img</div>`
         }
@@ -1910,7 +1911,8 @@ function showNoteHoverCard(watchId, clientX, clientY) {
   if (!w) return;
   const orderId = (w.orderId || "").trim();
   const body = getCleanNoteBody(w);
-  if (!orderId && !body) {
+  const listingTitle = (w.listingTitle || "").trim();
+  if (!orderId && !body && !listingTitle) {
     $("note-hover-card").classList.add("hidden");
     return;
   }
@@ -1921,11 +1923,12 @@ function showNoteHoverCard(watchId, clientX, clientY) {
       <strong class="mono" style="font-size:12.5px;">${escHtml(titleText)}</strong>
       ${orderId ? `<span class="order-id-pill">${escHtml(orderId)}</span>` : ""}
     </div>
+    ${listingTitle ? `<div style="margin-top:5px; font-size:11.5px; color:var(--ink-secondary); line-height:1.35;">${escHtml(listingTitle)}</div>` : ""}
     ${body ? `<div class="hover-note-body">${escHtml(body)}</div>` : ""}
     <div style="margin-top:6px; font-size:10.5px; color:var(--ink-muted);">Click 📝 to edit Order ID &amp; Remarks</div>
   `;
   card.classList.remove("hidden");
-  positionFloatingCard(card, clientX, clientY, 310, 160);
+  positionFloatingCard(card, clientX, clientY, 320, 180);
 }
 
 function showCostHoverCard(watchId, clientX, clientY) {
@@ -2189,6 +2192,8 @@ function openBulkModal() {
   $("bk-date").value = todayISO();
   $("bk-intl-total").value = "";
   $("bk-status-msg").textContent = "";
+  if ($("bk-auto-shared")) $("bk-auto-shared").checked = true;
+  if ($("bk-auto-cloudinary")) $("bk-auto-cloudinary").checked = true;
   delete $("bk-paste-zone").dataset.hasPasted;
   updateBulkPlatformUI();
   renderBulkStagingTable();
@@ -2459,7 +2464,8 @@ function renderBulkStagingTable() {
   updateBulkTotalsBar();
 }
 
-async function handleBulkFetchAll() {
+async function handleBulkFetchAll(mode = "all") {
+  const isMetaOnly = mode === "meta";
   if (!state.bulkRows.length) return toast("Paste or add rows first.", "error");
   const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
   if (!fetcherUrl) {
@@ -2467,9 +2473,11 @@ async function handleBulkFetchAll() {
     return;
   }
 
-  const btn = $("btn-bk-fetch-all");
+  const btnMeta = $("btn-bk-fetch-meta");
+  const btnAll = $("btn-bk-fetch-all");
   const statusEl = $("bk-status-msg");
-  btn.disabled = true;
+  if (btnMeta) btnMeta.disabled = true;
+  if (btnAll) btnAll.disabled = true;
 
   // Deduplicate by orderId / auctionId so split lots only fetch once
   const uniqueRows = [];
@@ -2485,6 +2493,7 @@ async function handleBulkFetchAll() {
 
   let done = 0;
   let okCount = 0;
+  let modelCount = 0;
   let photoTotal = 0;
 
   try {
@@ -2497,12 +2506,14 @@ async function handleBulkFetchAll() {
             const info = await fetchListingDetails(entry.orderId, entry.proxyUrl, fetcherUrl);
             cache.set(entry.key, info);
             okCount += 1;
-            photoTotal += info.photos.length;
+            if (!isMetaOnly) photoTotal += info.photos.length;
           } catch (err) {
             console.warn("Fetch failed for", entry.orderId, err);
           } finally {
             done += 1;
-            statusEl.textContent = `Fetching listings ${done}/${uniqueRows.length}... (${okCount} OK · ${photoTotal} photos)`;
+            statusEl.textContent = isMetaOnly
+              ? `Fetching Date & Model ${done}/${uniqueRows.length}... (${okCount} OK)`
+              : `Fetching listings ${done}/${uniqueRows.length}... (${okCount} OK · ${photoTotal} photos)`;
           }
         })
       );
@@ -2514,21 +2525,32 @@ async function handleBulkFetchAll() {
       if (!info) return;
       if (info.purchaseDate) r.purchaseDate = info.purchaseDate;
       if (info.title) r.listingTitle = info.title;
-      // Only auto-fill model when blank and NOT a split multi-watch lot
-      if (!(r.model || "").trim() && info.model && !(r.splitGroupId && r.splitCount > 1)) {
-        r.model = info.model;
+      const isLotSplit = Boolean(r.splitGroupId && r.splitCount > 1);
+      if (isPlaceholderModel(r.model, r.orderId)) {
+        const lotModels = Array.isArray(info.models) ? info.models : [];
+        const pickedModel = isLotSplit
+          ? lotModels[(r.splitIndex || 1) - 1] || ""
+          : info.model || lotModels[0] || "";
+        if (pickedModel) {
+          r.model = pickedModel;
+          modelCount += 1;
+        }
       }
-      if (info.photos.length) {
+      if (!isMetaOnly && info.photos.length) {
         r.photos = info.photos;
         r.photoUrl = info.photos[0];
       }
     });
 
     renderBulkStagingTable();
-    statusEl.textContent = `Fetched ${okCount}/${uniqueRows.length} listings (${photoTotal} seller photos found)!`;
-    toast(`Fetched ${okCount}/${uniqueRows.length} listings (${photoTotal} photos).`, okCount > 0 ? "success" : "error");
+    const summary = isMetaOnly
+      ? `Fetched Date & Model for ${okCount}/${uniqueRows.length} listings (${modelCount} model(s) filled · 0 photos fetched).`
+      : `Fetched ${okCount}/${uniqueRows.length} listings (${modelCount} model(s) filled · ${photoTotal} seller photos found)!`;
+    statusEl.textContent = summary;
+    toast(summary, okCount > 0 ? "success" : "error");
   } finally {
-    btn.disabled = false;
+    if (btnMeta) btnMeta.disabled = false;
+    if (btnAll) btnAll.disabled = false;
   }
 }
 
@@ -2543,7 +2565,7 @@ function applyClipToBulkRows(clip) {
     matched.forEach((r) => {
       if (clip.purchaseDate) r.purchaseDate = clip.purchaseDate;
       if (clip.title) r.listingTitle = clip.title;
-      if (!(r.model || "").trim() && clip.model && !(r.splitGroupId && r.splitCount > 1)) r.model = clip.model;
+      if (isPlaceholderModel(r.model, r.orderId) && clip.model && !(r.splitGroupId && r.splitCount > 1)) r.model = clip.model;
       if (clip.photos.length) {
         r.photos = clip.photos;
         r.photoUrl = clip.photos[0];
@@ -2896,6 +2918,7 @@ async function handleSyncPhotosToCloudinary(targetWatches, includeGithub = false
   toast(`Syncing photos for ${eligible.length} watch(es) to Cloudinary...`, "info");
 
   const urlCache = new Map();
+  const inFlightUpload = new Map();
   const watchChanges = [];
   let totalSynced = 0;
   let totalFailed = 0;
@@ -2913,7 +2936,7 @@ async function handleSyncPhotosToCloudinary(targetWatches, includeGithub = false
         else setBulkJobProgress(progressMsg);
 
         const photos = getWatchPhotos(w);
-        const res = await syncPhotosListToCloudinary(photos, state.settings, { includeGithub, urlCache, concurrency: 3 });
+        const res = await syncPhotosListToCloudinary(photos, state.settings, { includeGithub, urlCache, inFlight: inFlightUpload, concurrency: 3 });
         totalSynced += res.syncedCount;
         totalFailed += res.failedCount;
         if (res.syncedCount > 0) {
@@ -2976,24 +2999,37 @@ async function handleFetchDetailsForWatches(targetWatches, statusEl = null, opts
   }
   if (!targetWatches.length) return;
 
+  const mode = opts.mode || "all";
+  const isMetaOnly = mode === "meta";
+  const forcePhotos = Boolean(opts.forcePhotos);
+
   const btn = opts.triggerBtn || null;
   const origLabel = btn ? btn.textContent : "";
   state.bulkJobRunning = true;
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "⏳ Fetching...";
+    btn.textContent = isMetaOnly ? "⏳ Fetching Date/Model..." : "⏳ Fetching...";
   }
-  toast(`Fetching Date, Model & photos for ${targetWatches.length} watch(es)...`, "info");
+  toast(
+    isMetaOnly
+      ? `Fetching Date & Model for ${targetWatches.length} watch(es) (0 photo uploads)...`
+      : `Fetching Date, Model & photos for ${targetWatches.length} watch(es)...`,
+    "info"
+  );
 
-  const shouldCloudSync = isCloudinaryConfigured(state.settings);
+  const shouldCloudSync = !isMetaOnly && isCloudinaryConfigured(state.settings);
   const urlCache = new Map();
+  const inFlightUpload = new Map();
   const detailCache = new Map();
   const inFlightFetch = new Map();
   const watchChanges = [];
   let fetchedCount = 0;
   let failedCount = 0;
   let skippedCount = 0;
+  let modelFilledCount = 0;
   let photosFound = 0;
+  let photosUploaded = 0;
+  let photosSkippedCloud = 0;
   let done = 0;
   let cursor = 0;
   const workers = Math.min(3, targetWatches.length);
@@ -3014,7 +3050,9 @@ async function handleFetchDetailsForWatches(targetWatches, statusEl = null, opts
           continue;
         }
 
-        const startMsg = `⏳ Fetching ${done + 1}/${targetWatches.length} (${resolvedId || w.model || "listing"})...`;
+        const startMsg = isMetaOnly
+          ? `⏳ Fetching Date/Model ${done + 1}/${targetWatches.length} (${resolvedId || w.model || "listing"})...`
+          : `⏳ Fetching ${done + 1}/${targetWatches.length} (${resolvedId || w.model || "listing"})...`;
         if (statusEl) statusEl.textContent = startMsg;
         else setBulkJobProgress(startMsg);
 
@@ -3055,28 +3093,41 @@ async function handleFetchDetailsForWatches(targetWatches, statusEl = null, opts
             after.listingTitle = info.title;
             changed = true;
           }
-          if (!(after.model || "").trim() && info.model && after.orderGroupType !== "lot") {
-            after.model = info.model;
-            changed = true;
+          if (isPlaceholderModel(after.model, after.orderId)) {
+            const lotModels = Array.isArray(info.models) ? info.models : [];
+            const pickedModel =
+              after.orderGroupType === "lot"
+                ? lotModels[(after.orderGroupIndex || 1) - 1] || ""
+                : info.model || lotModels[0] || "";
+            if (pickedModel && pickedModel !== after.model) {
+              after.model = pickedModel;
+              modelFilledCount += 1;
+              changed = true;
+            }
           }
-          if (info.photos.length) {
+          if (!isMetaOnly && info.photos.length) {
             photosFound += info.photos.length;
             const existingPhotos = getWatchPhotos(after);
             const alreadyAllCloud =
-              existingPhotos.length >= info.photos.length &&
-              existingPhotos.every((u) => /res\.cloudinary\.com/i.test(u));
+              existingPhotos.length > 0 &&
+              existingPhotos.every((u) => /res\.cloudinary\.com/i.test(u)) &&
+              (existingPhotos.length > 1 || existingPhotos.length >= info.photos.length);
 
-            if (!alreadyAllCloud) {
+            if (!forcePhotos && alreadyAllCloud) {
+              photosSkippedCloud += 1;
+            } else {
               let nextPhotos = info.photos;
               let nextBytes = { ...(after.photoBytes || {}) };
               if (shouldCloudSync) {
                 const sRes = await syncPhotosListToCloudinary(info.photos, state.settings, {
                   includeGithub: false,
                   urlCache,
+                  inFlight: inFlightUpload,
                   concurrency: 3
                 });
                 nextPhotos = sRes.photos;
                 nextBytes = { ...nextBytes, ...sRes.bytesByUrl };
+                photosUploaded += sRes.syncedCount;
               }
               after.photos = nextPhotos;
               after.photoUrl = nextPhotos[0] || after.photoUrl;
@@ -3089,7 +3140,9 @@ async function handleFetchDetailsForWatches(targetWatches, statusEl = null, opts
         }
 
         done += 1;
-        const stepMsg = `⏳ Fetching ${done}/${targetWatches.length} · ${photosFound} photos`;
+        const stepMsg = isMetaOnly
+          ? `⏳ Date/Model ${done}/${targetWatches.length} · ${modelFilledCount} model(s)`
+          : `⏳ Fetching ${done}/${targetWatches.length} · ${photosFound} photos (${photosUploaded} synced)`;
         if (statusEl) statusEl.textContent = stepMsg;
         else setBulkJobProgress(stepMsg);
       }
@@ -3099,14 +3152,27 @@ async function handleFetchDetailsForWatches(targetWatches, statusEl = null, opts
 
     if (watchChanges.length) {
       await commitTrackedChange({
-        actionType: "Photo Sync",
-        summary: `Fetched Date, Model & photos for ${watchChanges.length} watch(es)`,
+        actionType: isMetaOnly ? "Fetch Date & Model" : "Photo Sync",
+        summary: isMetaOnly
+          ? `Fetched Date & Model for ${watchChanges.length} watch(es) (${modelFilledCount} model(s) filled · 0 photo uploads)`
+          : `Fetched Date, Model & photos for ${watchChanges.length} watch(es)`,
         watchChanges,
-        customDiffs: [{ field: "photos", label: "Fetched", before: `${fetchedCount} listings`, after: `${photosFound} seller photos` }]
+        customDiffs: isMetaOnly
+          ? [{ field: "model", label: "Date & Model", before: `${fetchedCount} listings`, after: `${modelFilledCount} model(s) · 0 photo uploads` }]
+          : [{ field: "photos", label: "Fetched", before: `${fetchedCount} listings`, after: `${photosFound} seller photos (${photosUploaded} synced)` }]
       });
     }
 
-    const parts = [`Fetched ${fetchedCount}/${targetWatches.length} listing(s)`, `Updated ${watchChanges.length} watch(es) (${photosFound} photos)`];
+    const parts = isMetaOnly
+      ? [
+          `Fetched Date & Model for ${fetchedCount}/${targetWatches.length} listing(s)`,
+          `Updated ${watchChanges.length} watch(es) (${modelFilledCount} model(s) filled · 0 photo uploads)`
+        ]
+      : [
+          `Fetched ${fetchedCount}/${targetWatches.length} listing(s)`,
+          `Updated ${watchChanges.length} watch(es) (${modelFilledCount} model(s) · ${photosFound} photos)`
+        ];
+    if (!isMetaOnly && photosSkippedCloud) parts.push(`${photosSkippedCloud} already on Cloudinary (skipped)`);
     if (failedCount) parts.push(`${failedCount} failed`);
     if (skippedCount) parts.push(`${skippedCount} skipped (no ID/link)`);
     const msg = `${parts.join(" · ")}.`;
@@ -4221,19 +4287,32 @@ function downloadFullBackup(prefix = "watch-list-backup") {
   return payload;
 }
 
-async function applyClipToWatchModal(clip) {
+async function applyClipToWatchModal(clip, opts = {}) {
+  const isMetaOnly = Boolean(opts.metaOnly);
+  const forceDate = Boolean(opts.forceDate);
   let applied = 0;
-  if (clip.purchaseDate && (!$("wf-date").value || $("wf-date").value === todayISO())) {
+  if (clip.purchaseDate && (forceDate || !$("wf-date").value || $("wf-date").value === todayISO())) {
     $("wf-date").value = clip.purchaseDate;
     applied += 1;
   }
-  if (clip.model && !$("wf-model").value.trim()) {
+  if (clip.model && isPlaceholderModel($("wf-model").value, $("wf-order-id").value)) {
     $("wf-model").value = clip.model;
     applied += 1;
   }
   if (clip.orderId && !$("wf-order-id").value.trim()) {
     $("wf-order-id").value = clip.orderId;
     applied += 1;
+  }
+
+  if (isMetaOnly) {
+    const parts = [];
+    if (clip.purchaseDate) parts.push(`Date ${clip.purchaseDate}`);
+    if (clip.model) parts.push(`Model ${clip.model}`);
+    $("wf-upload-status").textContent = parts.length
+      ? `Updated ${parts.join(" · ")} (0 photo uploads)`
+      : "Listing fetched — no Date or Model found.";
+    if (applied) state.watchFormDirty = true;
+    return applied;
   }
 
   let photos = [...new Set((clip.photos || []).map((u) => upgradeYahooPhotoUrl(String(u || "").trim())).filter(Boolean))];
@@ -4698,9 +4777,13 @@ function wireEvents() {
     switchTab("labels");
     toast(`Added ${ids.length} selected watch(es) to Print Labels.`, "success");
   });
+  $("btn-bulk-fetch-meta").addEventListener("click", (e) => {
+    const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
+    handleFetchDetailsForWatches(targets, null, { triggerBtn: e.currentTarget, mode: "meta" });
+  });
   $("btn-bulk-fetch-details").addEventListener("click", (e) => {
     const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
-    handleFetchDetailsForWatches(targets, null, { triggerBtn: e.currentTarget });
+    handleFetchDetailsForWatches(targets, null, { triggerBtn: e.currentTarget, mode: "all" });
   });
   $("btn-bulk-sync-photos").addEventListener("click", (e) => {
     const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
@@ -4990,7 +5073,7 @@ function wireEvents() {
     const watchId = state.lightboxState.watchId;
     const w = state.watches.find((x) => x.id === watchId);
     if (!w) return;
-    await handleFetchDetailsForWatches([w], $("lightbox-status"), { triggerBtn: e.currentTarget });
+    await handleFetchDetailsForWatches([w], $("lightbox-status"), { triggerBtn: e.currentTarget, mode: "all", forcePhotos: true });
     renderLightbox();
   });
   $("lightbox-del-photo").addEventListener("click", async () => {
@@ -5141,7 +5224,8 @@ function wireEvents() {
     }
   });
 
-  $("btn-bk-fetch-all").addEventListener("click", handleBulkFetchAll);
+  $("btn-bk-fetch-meta").addEventListener("click", () => handleBulkFetchAll("meta"));
+  $("btn-bk-fetch-all").addEventListener("click", () => handleBulkFetchAll("all"));
 
   $("bk-paste-zone").addEventListener("paste", (e) => {
     e.preventDefault();
@@ -5394,6 +5478,34 @@ function wireEvents() {
       toast(`Upload failed: ${err.message}`, "error");
     } finally {
       e.target.value = "";
+    }
+  });
+  $("btn-wf-fetch-meta").addEventListener("click", async () => {
+    const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+    if (!fetcherUrl) {
+      return toast("Set up Option 6B Apps Script URL in Import & Settings → Section 6 (or use Option 6A Bookmarklet).", "info");
+    }
+    const orderId = $("wf-order-id").value.trim();
+    const proxyUrl = $("wf-proxy-url").value.trim();
+    if (!orderId && !proxyUrl) return toast("Enter an Order / Auction ID or Listing URL first.", "error");
+    const btn = $("btn-wf-fetch-meta");
+    btn.disabled = true;
+    $("wf-upload-status").textContent = "Fetching Date & Model (0 photo uploads)...";
+    try {
+      const info = await fetchListingDetails(orderId, proxyUrl, fetcherUrl);
+      await applyClipToWatchModal(info, { metaOnly: true, forceDate: true });
+      const parts = [];
+      if (info.purchaseDate) parts.push(info.purchaseDate);
+      if (info.model) parts.push(info.model);
+      toast(
+        parts.length ? `Fetched ${parts.join(" · ")} (0 photo uploads)!` : "Listing fetched — no Date or Model found.",
+        parts.length ? "success" : "info"
+      );
+    } catch (err) {
+      $("wf-upload-status").textContent = `Fetch error: ${err.message}`;
+      toast(`Fetch failed: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
     }
   });
   $("btn-wf-fetch-link").addEventListener("click", async () => {
