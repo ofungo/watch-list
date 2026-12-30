@@ -1,21 +1,37 @@
 // Shared domain constants matching the user's G-Shock Watch List & Band&Bezel workflow
 
-export const APP_VERSION = "v2.7.3";
+export const APP_VERSION = "v2.8.0";
 export const APP_BUILD_DATE = "2026-12-30";
 
 export const LIGHT_THEME_PRESETS = [
-  { id: "gshock-navy", name: "G-Shock Navy & Gold", topbar: "#0f2240", topbarEnd: "#1e3a5f", thead: "#dce8fb", accent: "#f59e0b" },
-  { id: "ocean-cobalt", name: "Ocean Cobalt", topbar: "#1d4ed8", topbarEnd: "#1e3a8a", thead: "#dbeafe", accent: "#f59e0b" },
-  { id: "emerald-tactical", name: "Tactical Emerald", topbar: "#0f766e", topbarEnd: "#115e59", thead: "#d1fae5", accent: "#f59e0b" },
-  { id: "crimson-carbon", name: "Crimson Carbon", topbar: "#881337", topbarEnd: "#4c0519", thead: "#ffe4e6", accent: "#f59e0b" },
-  { id: "amber-slate", name: "Amber Slate", topbar: "#292524", topbarEnd: "#44403c", thead: "#fef3c7", accent: "#f59e0b" },
-  { id: "classic-snow", name: "Classic Snow", topbar: "#ffffff", topbarEnd: "#ffffff", thead: "#f8fafc", accent: "#0f172a" }
+  { id: "gshock-navy", name: "G-Shock Navy & Gold", topbar: "#0f2240", topbarEnd: "#1e3a5f", thead: "#1d4ed8", surface: "#ffffff", rowAlt: "#f8fafc", btn: "#2563eb", accent: "#b45309", pageBg: "#edf2f7" },
+  { id: "tokyo-titanium", name: "Tokyo Titanium", topbar: "#1e293b", topbarEnd: "#334155", thead: "#334155", surface: "#ffffff", rowAlt: "#f1f5f9", btn: "#0284c7", accent: "#b45309", pageBg: "#eef2f6" },
+  { id: "frogman-ocean", name: "Frogman Ocean", topbar: "#0f4c5c", topbarEnd: "#115e59", thead: "#0d9488", surface: "#ffffff", rowAlt: "#f0fdfa", btn: "#0f766e", accent: "#d97706", pageBg: "#ecf7f6" },
+  { id: "mudman-sand", name: "Mudman Sand", topbar: "#3f382e", topbarEnd: "#57534e", thead: "#57534e", surface: "#fffdf9", rowAlt: "#faf6ee", btn: "#4d7c0f", accent: "#b45309", pageBg: "#f3efe6" },
+  { id: "crimson-slate", name: "Crimson Slate", topbar: "#4c0519", topbarEnd: "#881337", thead: "#881337", surface: "#ffffff", rowAlt: "#fff5f7", btn: "#be123c", accent: "#b45309", pageBg: "#f7eff1" },
+  { id: "clean-studio", name: "Clean Studio", topbar: "#ffffff", topbarEnd: "#ffffff", thead: "#e2e8f0", surface: "#ffffff", rowAlt: "#f8fafc", btn: "#0f172a", accent: "#b45309", pageBg: "#f1f5f9" }
 ];
 
 export const DARK_THEME_PRESETS = [
-  { id: "gshock-black-red", name: "G-Shock Black & Red", topbar: "#0b0b0f", topbarEnd: "#1a0b0f", thead: "#1d1014", accent: "#e11d2e", darkScheme: "black-red" },
-  { id: "midnight-blue", name: "Midnight Blue", topbar: "#121824", topbarEnd: "#121824", thead: "#182132", accent: "#2563eb", darkScheme: "midnight" },
-  { id: "stealth-olive", name: "Rangeman Olive", topbar: "#111813", topbarEnd: "#1a241c", thead: "#1b261d", accent: "#f59e0b", darkScheme: "olive" }
+  { id: "gshock-black-red", name: "G-Shock Black & Red", topbar: "#09090b", topbarEnd: "#1a0b0f", thead: "#261015", surface: "#121318", rowAlt: "#171920", btn: "#e11d2e", accent: "#fbbf24", pageBg: "#09090c", darkScheme: "black-red" },
+  { id: "carbon-stealth", name: "Carbon Stealth", topbar: "#0b0f17", topbarEnd: "#111827", thead: "#182234", surface: "#111622", rowAlt: "#161d2c", btn: "#3b82f6", accent: "#fbbf24", pageBg: "#080c14", darkScheme: "midnight" },
+  { id: "stealth-olive", name: "Rangeman Olive", topbar: "#101712", topbarEnd: "#1a241c", thead: "#1e2c20", surface: "#111813", rowAlt: "#172119", btn: "#65a30d", accent: "#facc15", pageBg: "#0a0f0b", darkScheme: "olive" },
+  { id: "mrg-gold-noir", name: "MR-G Gold Noir", topbar: "#0c0a09", topbarEnd: "#1c1917", thead: "#292524", surface: "#141210", rowAlt: "#1c1917", btn: "#d97706", accent: "#fde047", pageBg: "#090807", darkScheme: "midnight" },
+  { id: "midnight-indigo", name: "Midnight Indigo", topbar: "#0f172a", topbarEnd: "#1e1b4b", thead: "#1e1b4b", surface: "#0f1526", rowAlt: "#161e36", btn: "#6366f1", accent: "#fbbf24", pageBg: "#090d1a", darkScheme: "midnight" }
+];
+
+export const FONT_PRESETS = [
+  { id: "jakarta", label: "Plus Jakarta Sans (Default)", css: '"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' },
+  { id: "system", label: "System UI / Inter (Crisp)", css: '-apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif' },
+  { id: "notosans", label: "Noto Sans TC (繁中強化)", css: '"Noto Sans TC", "PingFang HK", "Microsoft JhengHei", "Plus Jakarta Sans", sans-serif' },
+  { id: "mono", label: "JetBrains Mono (全等寬)", css: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace' }
+];
+
+export const FONT_SIZE_PRESETS = [
+  { id: "s", label: "S", px: "12.5px", desc: "Compact (12.5px)" },
+  { id: "m", label: "M", px: "13.5px", desc: "Default (13.5px)" },
+  { id: "l", label: "L", px: "14.5px", desc: "Comfort (14.5px)" },
+  { id: "xl", label: "XL", px: "15.5px", desc: "Large (15.5px)" }
 ];
 
 export function isColorDark(hex) {
@@ -47,7 +63,7 @@ export const CONDITION_GROUPS = {
   bezelBand: {
     label: "Bezel / Band",
     color: "amber",
-    tags: ["No Bezel", "Bezel Broken", "No Band", "Band Broken"]
+    tags: ["No Bezel", "Bezel Broken", "Bezel Degraded", "No Band", "Band Broken", "Band Degraded"]
   },
   screen: {
     label: "Glass / LCD",
@@ -284,10 +300,10 @@ export function parseBatchSortKey(batchId) {
 // Custom bezel/band/dyed colorway presets matching user's Google Sheet Column C palette
 export const CUSTOM_COLOR_PRESETS = [
   { hex: "", label: "None" },
-  { hex: "#434343", label: "Black Bezel" },
-  { hex: "#999999", label: "Grey / Metal" },
+  { hex: "#434343", label: "Black" },
+  { hex: "#999999", label: "Grey" },
   { hex: "#cccccc", label: "Light Grey" },
-  { hex: "#f3f3f3", label: "Transparent" },
+  { hex: "#f3f3f3", label: "Clear" },
   { hex: "#ff0000", label: "Red" },
   { hex: "#cc4125", label: "Brown-Red" },
   { hex: "#e06666", label: "Orange-Red" },
@@ -297,7 +313,7 @@ export const CUSTOM_COLOR_PRESETS = [
   { hex: "#b6d7a8", label: "Green" },
   { hex: "#ace6de", label: "Tiffany" },
   { hex: "#acdeff", label: "Light Blue" },
-  { hex: "#3c78d8", label: "Deep Blue" },
+  { hex: "#3c78d8", label: "Blue" },
   { hex: "#d9d2e9", label: "Purple" }
 ];
 
@@ -308,5 +324,94 @@ export function hexToRgba(hex, alpha = 0.14) {
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+// Build automatic Custom Bezel / Band label, e.g. "Custom Yellow Bezel", "Custom T.Blue Bezel", "Custom Red B&B"
+export function buildCustomModLabel({ part = "", colorName = "", transparent = false, extraNote = "" } = {}) {
+  const partMap = { bezel: "Bezel", band: "Band", both: "B&B" };
+  const partLabel = partMap[String(part || "").toLowerCase()] || "";
+  const rawName = String(colorName || "").trim();
+  const isClearName = /^(clear|transparent|none)$/i.test(rawName);
+  let colorPart = "";
+  if (transparent) {
+    colorPart = !rawName || isClearName ? "Transparent" : `T.${rawName}`;
+  } else if (rawName && !/^none$/i.test(rawName)) {
+    colorPart = /^clear$/i.test(rawName) ? "Transparent" : rawName;
+  }
+
+  let base = "";
+  if (partLabel && colorPart) base = `Custom ${colorPart} ${partLabel}`;
+  else if (partLabel) base = `Custom ${partLabel}`;
+  else if (colorPart) base = `Custom ${colorPart}`;
+
+  const extra = String(extraNote || "").trim();
+  if (base && extra) return `${base} · ${extra}`;
+  return base || extra;
+}
+
+// Infer structured custom mod state from a watch document (backwards compatible with legacy modNote/customColor)
+export function inferCustomModFromWatch(w, colorPresets = CUSTOM_COLOR_PRESETS) {
+  const modNote = String(w?.modNote || "").trim();
+  const colorHex = String(w?.customColor || "").trim();
+  if (w?.customPart !== undefined || w?.customColorName !== undefined || w?.customTransparent !== undefined) {
+    return {
+      part: String(w.customPart || ""),
+      colorHex,
+      colorName: String(w.customColorName || ""),
+      transparent: Boolean(w.customTransparent),
+      extraNote: String(w.customExtraNote || "")
+    };
+  }
+  const lower = modNote.toLowerCase();
+  let part = "";
+  if (/\bb\s*&\s*b\b|\bbezel\s*(?:&|and)\s*band\b/i.test(modNote) || (lower.includes("bezel") && (lower.includes("band") || lower.includes("strap")))) {
+    part = "both";
+  } else if (lower.includes("bezel")) {
+    part = "bezel";
+  } else if (lower.includes("band") || lower.includes("strap")) {
+    part = "band";
+  }
+  const transparent = /\bt\.[a-z]|\btransparent\b|\bskeleton\b/i.test(modNote);
+  const presetMatch = colorHex
+    ? colorPresets.find((p) => p.hex && p.hex.toLowerCase() === colorHex.toLowerCase())
+    : null;
+  const colorName = presetMatch ? presetMatch.label : "";
+  const autoCheck = buildCustomModLabel({ part, colorName, transparent });
+  let extraNote = "";
+  if (modNote) {
+    if (autoCheck && modNote.toLowerCase() === autoCheck.toLowerCase()) {
+      extraNote = "";
+    } else if (autoCheck && modNote.toLowerCase().startsWith(`${autoCheck.toLowerCase()} · `)) {
+      extraNote = modNote.slice(autoCheck.length + 3).trim();
+    } else {
+      extraNote = modNote;
+    }
+  }
+  return { part, colorHex, colorName, transparent, extraNote };
+}
+
+// Return replacement reason when a Bezel/Band defect condition chip is superseded by a Custom Bezel or Custom Band
+export function getSupersededConditionReason(tag, w) {
+  const t = String(tag || "").trim().toLowerCase();
+  if (!t) return "";
+  const part = String(w?.customPart || "").toLowerCase();
+  const modNote = String(w?.modNote || "").toLowerCase();
+  const hasCustomBezel =
+    part === "bezel" ||
+    part === "both" ||
+    (!part && (/\bbezel\b/.test(modNote) || /\bb\s*&\s*b\b/.test(modNote)));
+  const hasCustomBand =
+    part === "band" ||
+    part === "both" ||
+    (!part && (/\bband\b|\bstrap\b/.test(modNote) || /\bb\s*&\s*b\b/.test(modNote)));
+
+  const defectRe = /(broken|\bno\b|degrad|crack|miss|yellow|damag|worn|peel|rot|melt|hydroly|torn|split)/i;
+  if (hasCustomBezel && /\bbezel\b/i.test(t) && defectRe.test(t)) {
+    return "Replaced by Custom Bezel";
+  }
+  if (hasCustomBand && /\b(?:band|strap)\b/i.test(t) && defectRe.test(t)) {
+    return "Replaced by Custom Band";
+  }
+  return "";
 }
 

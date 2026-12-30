@@ -37,7 +37,12 @@ import {
   APP_BUILD_DATE,
   LIGHT_THEME_PRESETS,
   DARK_THEME_PRESETS,
-  isColorDark
+  FONT_PRESETS,
+  FONT_SIZE_PRESETS,
+  isColorDark,
+  buildCustomModLabel,
+  inferCustomModFromWatch,
+  getSupersededConditionReason
 } from "./constants.js";
 
 import {
@@ -50,7 +55,9 @@ import {
   isExternalPhotoUrl,
   isGithubPhotoUrl,
   upgradeYahooPhotoUrl,
-  computeCloudinaryUsageStats
+  computeCloudinaryUsageStats,
+  extractCloudinaryPublicId,
+  findUnsharedCloudinaryPublicIds
 } from "./cloudinary.js";
 import {
   parseOrderText,
@@ -70,6 +77,8 @@ import {
   parseLetaoEndDate,
   fetchListingDetails,
   fetchLiveCloudinaryUsage,
+  fetchCloudinaryResources,
+  deleteCloudinaryPublicIds,
   extractPhotosFromClipboard,
   extractAuctionIdFromInput,
   buildBookmarkletHref
@@ -96,13 +105,25 @@ import { renderA4PagesHTML } from "./labels.js";
 const fsApi = { db, collection, doc, getDocs, setDoc, deleteDoc, writeBatch };
 const undoManager = createUndoRedoManager(40);
 
+const NOTE_EDIT_SVG = `<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+
 const DEFAULT_THEME_PALETTE = {
   lightPreset: "gshock-navy",
   lightTopbar: "",
   lightThead: "",
+  lightSurface: "",
+  lightRowAlt: "",
+  lightBtn: "",
+  lightAccent: "",
   darkPreset: "gshock-black-red",
   darkTopbar: "",
-  darkThead: ""
+  darkThead: "",
+  darkSurface: "",
+  darkRowAlt: "",
+  darkBtn: "",
+  darkAccent: "",
+  fontFamily: "jakarta",
+  fontSize: "m"
 };
 
 function loadSavedColWidths() {
@@ -138,6 +159,11 @@ const state = {
   scrollBoxMode: localStorage.getItem("wl_scroll_box") === "1",
   colWidths: loadSavedColWidths(),
   themePalette: loadSavedThemePalette(),
+  watchModalTab: "core",
+  wfModState: { part: "", colorHex: "", colorName: "", transparent: false, extraNote: "" },
+  npModState: { part: "", colorHex: "", colorName: "", transparent: false, extraNote: "" },
+  tagManageMode: false,
+  cloudCleanupScan: null,
   cloudinaryLiveUsage: null,
   cloudinaryLiveLoading: false,
   cloudinaryLiveError: "",
@@ -150,7 +176,10 @@ const state = {
     cloudinaryCloudName: "",
     cloudinaryUploadPreset: "",
     cloudinaryFolder: "watch-list",
-    listingFetcherUrl: ""
+    listingFetcherUrl: "",
+    autoDeleteCloudinaryPhotos: true,
+    customConditionTags: null,
+    customColorPresets: []
   },
   filters: {
     search: "",
@@ -290,19 +319,28 @@ function resolveActivePaletteColors(mode) {
     const topbarStart = pal.darkTopbar || preset.topbar;
     const topbarEnd = pal.darkTopbar ? pal.darkTopbar : (preset.topbarEnd || preset.topbar);
     const thead = pal.darkThead || preset.thead;
-    return { preset, topbarStart, topbarEnd, thead, accent: preset.accent || "#e11d2e" };
+    const surface = pal.darkSurface || preset.surface || "#121318";
+    const rowAlt = pal.darkRowAlt || preset.rowAlt || "#171920";
+    const btn = pal.darkBtn || preset.btn || "#e11d2e";
+    const accent = pal.darkAccent || preset.accent || "#fbbf24";
+    return { preset, topbarStart, topbarEnd, thead, surface, rowAlt, btn, accent };
   }
   const preset = LIGHT_THEME_PRESETS.find((p) => p.id === pal.lightPreset) || LIGHT_THEME_PRESETS[0];
   const topbarStart = pal.lightTopbar || preset.topbar;
   const topbarEnd = pal.lightTopbar ? pal.lightTopbar : (preset.topbarEnd || preset.topbar);
   const thead = pal.lightThead || preset.thead;
-  return { preset, topbarStart, topbarEnd, thead, accent: preset.accent || "#f59e0b" };
+  const surface = pal.lightSurface || preset.surface || "#ffffff";
+  const rowAlt = pal.lightRowAlt || preset.rowAlt || "#f8fafc";
+  const btn = pal.lightBtn || preset.btn || "#2563eb";
+  const accent = pal.lightAccent || preset.accent || "#b45309";
+  return { preset, topbarStart, topbarEnd, thead, surface, rowAlt, btn, accent };
 }
 
 function applyThemePalette() {
   const root = document.documentElement;
   const mode = root.getAttribute("data-theme") === "dark" ? "dark" : "light";
-  const { preset, topbarStart, topbarEnd, thead, accent } = resolveActivePaletteColors(mode);
+  const pal = state.themePalette || DEFAULT_THEME_PALETTE;
+  const { preset, topbarStart, topbarEnd, thead, surface, rowAlt, btn, accent } = resolveActivePaletteColors(mode);
 
   if (mode === "dark") {
     root.setAttribute("data-dark-scheme", preset.darkScheme || "midnight");
@@ -312,7 +350,7 @@ function applyThemePalette() {
 
   const topbarDark = isColorDark(topbarStart);
   const theadDark = isColorDark(thead);
-  const accentDark = isColorDark(accent);
+  const btnDark = isColorDark(btn);
 
   const bgCss = topbarStart.toLowerCase() === topbarEnd.toLowerCase()
     ? topbarStart
@@ -323,8 +361,8 @@ function applyThemePalette() {
   root.style.setProperty("--topbar-ink-muted", topbarDark ? "rgba(248, 250, 252, 0.80)" : "#475569");
   root.style.setProperty("--topbar-border", topbarDark ? "rgba(255, 255, 255, 0.16)" : "#dfe5ee");
   root.style.setProperty("--topbar-tab-hover", topbarDark ? "rgba(255, 255, 255, 0.12)" : "#eef2f7");
-  root.style.setProperty("--topbar-tab-active-bg", accent);
-  root.style.setProperty("--topbar-tab-active-ink", accentDark ? "#ffffff" : "#0f172a");
+  root.style.setProperty("--topbar-tab-active-bg", btn);
+  root.style.setProperty("--topbar-tab-active-ink", btnDark ? "#ffffff" : "#0f172a");
   root.style.setProperty("--topbar-btn-bg", topbarDark ? "rgba(255, 255, 255, 0.12)" : "#f1f5f9");
   root.style.setProperty("--topbar-btn-hover", topbarDark ? "rgba(255, 255, 255, 0.22)" : "#e2e8f0");
   root.style.setProperty("--topbar-btn-border", topbarDark ? "rgba(255, 255, 255, 0.24)" : "#cbd5e1");
@@ -339,6 +377,17 @@ function applyThemePalette() {
   root.style.setProperty("--thead-divider", theadDark ? "rgba(255, 255, 255, 0.24)" : "rgba(15, 41, 82, 0.26)");
   root.style.setProperty("--col-divider", mode === "dark" ? "rgba(148, 163, 184, 0.16)" : "rgba(100, 116, 139, 0.26)");
 
+  root.style.setProperty("--table-surface", surface);
+  root.style.setProperty("--table-row-alt", rowAlt);
+  root.style.setProperty("--btn-primary-bg", btn);
+  root.style.setProperty("--btn-primary-ink", btnDark ? "#ffffff" : "#0f172a");
+  root.style.setProperty("--total-cost-ink", accent);
+
+  const fontObj = FONT_PRESETS.find((f) => f.id === pal.fontFamily) || FONT_PRESETS[0];
+  const sizeObj = FONT_SIZE_PRESETS.find((s) => s.id === pal.fontSize) || FONT_SIZE_PRESETS[1];
+  root.style.setProperty("--table-font-family", fontObj.css);
+  root.style.setProperty("--table-font-size", sizeObj.px);
+
   if (!$("theme-popover")?.classList.contains("hidden")) {
     renderThemePopover();
   }
@@ -346,25 +395,29 @@ function applyThemePalette() {
 
 function renderThemePopover() {
   const mode = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  const pal = state.themePalette || DEFAULT_THEME_PALETTE;
   const lightBox = $("tp-light-presets");
   const darkBox = $("tp-dark-presets");
   if (!lightBox || !darkBox) return;
 
+  const hasLightCustom = Boolean(pal.lightTopbar || pal.lightThead || pal.lightSurface || pal.lightRowAlt || pal.lightBtn || pal.lightAccent);
+  const hasDarkCustom = Boolean(pal.darkTopbar || pal.darkThead || pal.darkSurface || pal.darkRowAlt || pal.darkBtn || pal.darkAccent);
+
   lightBox.innerHTML = LIGHT_THEME_PRESETS.map((p) => {
-    const sel = state.themePalette.lightPreset === p.id && !state.themePalette.lightTopbar && !state.themePalette.lightThead;
+    const sel = pal.lightPreset === p.id && !hasLightCustom;
     return `
       <button type="button" class="tp-preset-btn ${sel ? "selected" : ""}" data-tp-light="${escHtml(p.id)}">
-        <span class="tp-swatch-pair"><i style="background:${p.topbar};"></i><i style="background:${p.thead};"></i></span>
+        <span class="tp-swatch-pair"><i style="background:${p.topbar};"></i><i style="background:${p.thead};"></i><i style="background:${p.btn}; width:7px;"></i></span>
         <span>${escHtml(p.name)}</span>
       </button>
     `;
   }).join("");
 
   darkBox.innerHTML = DARK_THEME_PRESETS.map((p) => {
-    const sel = state.themePalette.darkPreset === p.id && !state.themePalette.darkTopbar && !state.themePalette.darkThead;
+    const sel = pal.darkPreset === p.id && !hasDarkCustom;
     return `
       <button type="button" class="tp-preset-btn ${sel ? "selected" : ""}" data-tp-dark="${escHtml(p.id)}">
-        <span class="tp-swatch-pair"><i style="background:${p.topbar};"></i><i style="background:${p.accent};"></i></span>
+        <span class="tp-swatch-pair"><i style="background:${p.topbar};"></i><i style="background:${p.thead};"></i><i style="background:${p.btn}; width:7px;"></i></span>
         <span>${escHtml(p.name)}</span>
       </button>
     `;
@@ -376,10 +429,18 @@ function renderThemePopover() {
     badge.textContent = mode === "dark" ? "Night Mode" : "Light Mode";
     badge.className = mode === "dark" ? "chip chip-red" : "chip chip-blue";
   }
-  const topInput = $("tp-topbar-color");
-  const headInput = $("tp-thead-color");
-  if (topInput) topInput.value = active.topbarStart;
-  if (headInput) headInput.value = active.thead;
+  if ($("tp-topbar-color")) $("tp-topbar-color").value = active.topbarStart;
+  if ($("tp-thead-color")) $("tp-thead-color").value = active.thead;
+  if ($("tp-surface-color")) $("tp-surface-color").value = active.surface;
+  if ($("tp-rowalt-color")) $("tp-rowalt-color").value = active.rowAlt;
+  if ($("tp-btn-color")) $("tp-btn-color").value = active.btn;
+  if ($("tp-accent-color")) $("tp-accent-color").value = active.accent;
+
+  const fontSel = $("tp-font-family");
+  if (fontSel) fontSel.value = pal.fontFamily || "jakarta";
+  document.querySelectorAll("#tp-font-size-group [data-font-size]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.fontSize === (pal.fontSize || "m"));
+  });
 }
 
 function openThemePopover(anchorEl) {
@@ -392,7 +453,7 @@ function openThemePopover(anchorEl) {
   renderThemePopover();
   pop.classList.remove("hidden");
   const rect = anchorEl.getBoundingClientRect();
-  positionFloatingCard(pop, rect.left - 240, rect.bottom + 8, 315, 360);
+  positionFloatingCard(pop, rect.left - 270, rect.bottom + 8, 354, 480);
 }
 
 function applyTableLayoutPreferences() {
@@ -415,6 +476,127 @@ function applyTableLayoutPreferences() {
   }
 }
 
+// ==================== DYNAMIC CONDITION TAGS & CUSTOM COLOR PRESETS ====================
+function getEffectiveConditionTags() {
+  const saved = state.settings?.customConditionTags;
+  if (Array.isArray(saved) && saved.length) {
+    return saved
+      .map((item) => ({ tag: String(item.tag || "").trim(), color: String(item.color || getTagColor(item.tag)) }))
+      .filter((item) => item.tag);
+  }
+  return ALL_CONDITION_TAGS.map(({ tag, color }) => ({ tag, color }));
+}
+
+function getEffectiveColorPresets() {
+  const base = CUSTOM_COLOR_PRESETS.map((p) => ({ ...p, custom: false }));
+  const extras = Array.isArray(state.settings?.customColorPresets) ? state.settings.customColorPresets : [];
+  const seen = new Set(base.map((p) => `${p.hex.toLowerCase()}|${p.label.toLowerCase()}`));
+  for (const item of extras) {
+    const hex = String(item?.hex || "").trim();
+    const label = String(item?.label || "").trim();
+    if (!hex || !label) continue;
+    const key = `${hex.toLowerCase()}|${label.toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      base.push({ hex, label, custom: true });
+    }
+  }
+  return base;
+}
+
+function rebuildConditionPickers() {
+  const tags = getEffectiveConditionTags();
+  const filterCond = $("wl-filter-condition");
+  const curFilter = filterCond ? filterCond.value : "";
+  if (filterCond) {
+    filterCond.innerHTML = `<option value="">All Conditions</option>` +
+      tags.map(({ tag }) => `<option value="${escHtml(tag)}">${escHtml(tag)}</option>`).join("");
+    filterCond.value = curFilter;
+  }
+
+  const picker = $("wf-condition-picker");
+  const popList = $("chip-popover-list");
+  const beCondPicker = $("be-cond-picker");
+
+  // Also include any custom/legacy tags currently selected on the watch in Watch Modal or Chip Popover
+  const wfExtra = [...state.selectedConditions].filter((t) => !tags.some((x) => x.tag === t)).map((t) => ({ tag: t, color: getTagColor(t), adhoc: true }));
+  const wfAll = [...tags, ...wfExtra];
+  const mockModWatch = {
+    customPart: state.wfModState.part,
+    modNote: buildCustomModLabel(state.wfModState)
+  };
+
+  if (picker) {
+    picker.innerHTML = wfAll
+      .map(({ tag, color, adhoc }) => {
+        const isSel = state.selectedConditions.has(tag);
+        const sup = isSel ? getSupersededConditionReason(tag, mockModWatch) : "";
+        const delX = state.tagManageMode && !adhoc ? `<span class="tag-del-x" data-remove-tag="${escHtml(tag)}" title="Remove tag">✕</span>` : "";
+        return `<button type="button" class="chip chip-${color} chip-toggle ${isSel ? "selected" : ""} ${sup ? "chip-superseded" : ""}" data-cond-tag="${escHtml(tag)}" title="${escHtml(sup || (state.tagManageMode ? "Double-click to rename · Click ✕ to remove" : "Click to toggle"))}">${escHtml(tag)}${delX}</button>`;
+      })
+      .join("");
+  }
+
+  if (popList) {
+    const popExtra = [...state.popoverConditions].filter((t) => !tags.some((x) => x.tag === t)).map((t) => ({ tag: t, color: getTagColor(t) }));
+    const popWatch = state.watches.find((w) => w.id === state.popoverWatchId);
+    popList.innerHTML = [...tags, ...popExtra]
+      .map(({ tag, color }) => {
+        const isSel = state.popoverConditions.has(tag);
+        const sup = isSel && popWatch ? getSupersededConditionReason(tag, popWatch) : "";
+        return `<button type="button" class="chip chip-${color} chip-toggle ${isSel ? "selected" : ""} ${sup ? "chip-superseded" : ""}" data-cond-tag="${escHtml(tag)}" title="${escHtml(sup || "Click to toggle")}">${escHtml(tag)}</button>`;
+      })
+      .join("");
+  }
+
+  if (beCondPicker) {
+    beCondPicker.innerHTML = tags
+      .map(({ tag, color }) => `<button type="button" class="chip chip-${color} chip-toggle ${state.beSelectedConditions.has(tag) ? "selected" : ""}" data-cond-tag="${escHtml(tag)}">${escHtml(tag)}</button>`)
+      .join("");
+  }
+}
+
+function rebuildColorPickers() {
+  const presets = getEffectiveColorPresets();
+  const wfPicker = $("wf-color-picker");
+  const bePicker = $("be-color-picker");
+  const npPicker = $("np-color-picker");
+  const colorFilter = $("wl-filter-color");
+
+  const fullSwatchesHTML = (allowDelete) =>
+    presets
+      .map((p) => {
+        const delHtml = allowDelete && p.custom ? `<span class="color-swatch-del" data-del-color-hex="${escHtml(p.hex)}" data-del-color-label="${escHtml(p.label)}" title="Delete custom color">✕</span>` : "";
+        return `<button type="button" class="color-swatch-btn" data-color-hex="${escHtml(p.hex)}" data-color-label="${escHtml(p.label)}">
+          ${p.hex ? `<span class="color-dot" style="background:${escHtml(p.hex)};"></span>` : ""}
+          <span>${escHtml(p.label)}</span>${delHtml}
+        </button>`;
+      })
+      .join("");
+
+  if (wfPicker) wfPicker.innerHTML = fullSwatchesHTML(true);
+  if (bePicker) bePicker.innerHTML = fullSwatchesHTML(false);
+
+  if (npPicker) {
+    npPicker.innerHTML = presets
+      .map((p) => {
+        if (!p.hex) {
+          return `<button type="button" class="np-swatch-dot" data-np-color-hex="" data-np-color-label="" title="No Color">∅</button>`;
+        }
+        return `<button type="button" class="np-swatch-dot" data-np-color-hex="${escHtml(p.hex)}" data-np-color-label="${escHtml(p.label)}" title="${escHtml(p.label)}" style="background:${escHtml(p.hex)};"></button>`;
+      })
+      .join("");
+  }
+
+  if (colorFilter) {
+    const curVal = colorFilter.value;
+    colorFilter.innerHTML =
+      `<option value="">All Colors</option><option value="ANY_CUSTOM">Custom Mod Only</option>` +
+      presets.filter((p) => p.hex).map((p) => `<option value="${escHtml(p.hex)}">${escHtml(p.label)}</option>`).join("");
+    colorFilter.value = curVal;
+  }
+}
+
 // ==================== STATIC CONTROLS ====================
 function initStaticControls() {
   const filterStatus = $("wl-filter-status");
@@ -429,33 +611,13 @@ function initStaticControls() {
   });
   bulkQuickStatus.value = "In Stock";
 
-  const filterCond = $("wl-filter-condition");
-  const picker = $("wf-condition-picker");
-  const popList = $("chip-popover-list");
-  const beCondPicker = $("be-cond-picker");
-  ALL_CONDITION_TAGS.forEach(({ tag, color }) => {
-    filterCond.insertAdjacentHTML("beforeend", `<option value="${escHtml(tag)}">${escHtml(tag)}</option>`);
-    const btnHtml = `<button type="button" class="chip chip-${color} chip-toggle" data-cond-tag="${escHtml(tag)}">${escHtml(tag)}</button>`;
-    picker.insertAdjacentHTML("beforeend", btnHtml);
-    popList.insertAdjacentHTML("beforeend", btnHtml);
-    beCondPicker.insertAdjacentHTML("beforeend", btnHtml);
-  });
+  const fontSel = $("tp-font-family");
+  if (fontSel) {
+    fontSel.innerHTML = FONT_PRESETS.map((f) => `<option value="${escHtml(f.id)}">${escHtml(f.label)}</option>`).join("");
+  }
 
-  // Custom Colorway Swatch Picker & Filter
-  const colorPicker = $("wf-color-picker");
-  const beColorPicker = $("be-color-picker");
-  const colorFilter = $("wl-filter-color");
-  CUSTOM_COLOR_PRESETS.forEach((p) => {
-    const swatchHtml = `<button type="button" class="color-swatch-btn" data-color-hex="${escHtml(p.hex)}">
-      ${p.hex ? `<span class="color-dot" style="background:${escHtml(p.hex)};"></span>` : ""}
-      <span>${escHtml(p.label)}</span>
-    </button>`;
-    colorPicker.insertAdjacentHTML("beforeend", swatchHtml);
-    beColorPicker.insertAdjacentHTML("beforeend", swatchHtml);
-    if (p.hex) {
-      colorFilter.insertAdjacentHTML("beforeend", `<option value="${escHtml(p.hex)}">${escHtml(p.label)}</option>`);
-    }
-  });
+  rebuildConditionPickers();
+  rebuildColorPickers();
 
   [$("wf-proxy"), $("pf-proxy"), $("bk-proxy"), $("be-proxy")].forEach((sel) => {
     sel.innerHTML = `<option value="">— Select —</option>`;
@@ -575,6 +737,8 @@ async function loadAllData() {
     }
 
     clearAutofilledSearchInputs();
+    rebuildConditionPickers();
+    rebuildColorPickers();
     syncSettingsUI();
     refreshDynamicFilterOptions();
     renderAll();
@@ -589,6 +753,9 @@ function syncSettingsUI() {
   $("set-upload-preset").value = state.settings.cloudinaryUploadPreset || "";
   $("set-cloud-folder").value = state.settings.cloudinaryFolder || "watch-list";
   $("set-fetcher-url").value = state.settings.listingFetcherUrl || "";
+  if ($("set-auto-delete-cloud")) {
+    $("set-auto-delete-cloud").checked = state.settings.autoDeleteCloudinaryPhotos !== false;
+  }
 
   const pill = $("cloudinary-status-pill");
   if (isCloudinaryConfigured(state.settings)) {
@@ -1172,9 +1339,9 @@ function renderTableHeader() {
 
   const cols = isDetailed
     ? [
-        { key: "id", label: "#ID", cls: "", style: "width:64px;" },
+        { key: "id", label: "#ID", cls: "", style: "width:68px;" },
         { key: "photo", label: "Photo", cls: "", style: "width:74px;" },
-        { key: "model", label: "Model &amp; Colorway", cls: "", style: "min-width:190px;" },
+        { key: "model", label: "Model &amp; Colorway", cls: "", style: "min-width:160px;" },
         { key: "cond", label: "Grade &amp; Condition", cls: "", style: "min-width:205px;" },
         { key: "date", label: "Date &amp; Proxy", cls: "", style: "min-width:125px;" },
         { key: "jp", label: "JP Price", cls: "col-num", style: "" },
@@ -1191,9 +1358,9 @@ function renderTableHeader() {
         { key: "actions", label: "Actions", cls: "", style: "text-align:right; width:90px;", noResize: true }
       ]
     : [
-        { key: "id", label: "#ID", cls: "", style: "width:64px;" },
+        { key: "id", label: "#ID", cls: "", style: "width:68px;" },
         { key: "photo", label: "Photo", cls: "", style: "width:74px;" },
-        { key: "model", label: "Model &amp; Colorway", cls: "", style: "min-width:220px;" },
+        { key: "model", label: "Model &amp; Colorway", cls: "", style: "min-width:175px;" },
         { key: "cond", label: "Grade &amp; Condition", cls: "", style: "min-width:240px;" },
         { key: "date", label: "Date &amp; Proxy", cls: "", style: "min-width:140px;" },
         { key: "jp", label: "JP / Paid HK$", cls: "col-num", style: "min-width:130px;" },
@@ -1332,7 +1499,10 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
   const displayName = (w.model || "").trim() || w.orderId || "Watch";
   const isSelected = state.selectedWatchIds.has(w.id);
   const condChips = (w.conditions || [])
-    .map((c) => `<span class="chip chip-${getTagColor(c)}">${escHtml(c)}</span>`)
+    .map((c) => {
+      const sup = getSupersededConditionReason(c, w);
+      return `<span class="chip chip-${getTagColor(c)}${sup ? " chip-superseded" : ""}"${sup ? ` title="${escHtml(sup)}"` : ""}>${escHtml(c)}</span>`;
+    })
     .join("");
   const proxyHTML = w.proxyUrl
     ? `<a href="${escHtml(w.proxyUrl)}" target="_blank" rel="noopener">${escHtml(w.proxyService || "Link")} ↗</a>`
@@ -1344,7 +1514,7 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
     : null;
   const queued = inQueueSet.has(w.id);
 
-  const hasNote = Boolean((w.orderId || "").trim() || getCleanNoteBody(w));
+  const hasNote = Boolean((w.orderId || "").trim() || getCleanNoteBody(w) || (w.listingTitle || "").trim());
   const statusOptions = LIFECYCLE_STATUSES.map(
     (s) => `<option value="${escHtml(s.value)}" ${w.lifecycleStatus === s.value ? "selected" : ""}>${escHtml(s.label)}</option>`
   ).join("");
@@ -1476,11 +1646,10 @@ function renderWatchRowHTML(w, inQueueSet, pkgContext = { span: 1, skipMerged: f
         }
       </td>
       <td class="${colorClass}" ${colorStyle} data-note-hover="${escHtml(w.id)}">
-        ${hasNote ? `<span class="note-corner" title="Has Order ID / Remarks"></span>` : ""}
         <div style="display:flex; align-items:center; flex-wrap:wrap; gap:3px;">
           ${modelSpanHTML}
           ${w.modelUrl ? `<a href="${escHtml(w.modelUrl)}" target="_blank" rel="noopener" style="font-size:11px;">↗</a>` : ""}
-          <button type="button" class="note-btn ${hasNote ? "has-note" : ""}" data-open-note="${escHtml(w.id)}" data-note-hover="${escHtml(w.id)}" title="${hasNote ? "Hover to view · Click to edit Order ID & Remarks" : "Add Order ID & Remarks"}">📝</button>
+          <button type="button" class="note-btn ${hasNote ? "has-note" : ""}" data-open-note="${escHtml(w.id)}" data-note-hover="${escHtml(w.id)}" title="${hasNote ? "Hover to view · Click to edit Order ID, Remarks & Custom Mod" : "Add Order ID, Remarks & Custom Mod"}" aria-label="Edit details and custom mod">${NOTE_EDIT_SVG}</button>
         </div>
         <div class="model-cell-meta">
           ${w.location ? `<span class="loc-badge">@${escHtml(w.location)}</span>` : ""}
@@ -1805,10 +1974,16 @@ function renderWatchesView() {
           const photos = getWatchPhotos(w);
           const thumb = photos[0] ? getPhotoUrl(photos[0], "label") : "";
           const displayName = (w.model || "").trim() || w.orderId || "Watch";
-          const condChips = (w.conditions || []).slice(0, 4).map((c) => `<span class="chip chip-${getTagColor(c)}">${escHtml(c)}</span>`).join("");
+          const condChips = (w.conditions || [])
+            .slice(0, 4)
+            .map((c) => {
+              const sup = getSupersededConditionReason(c, w);
+              return `<span class="chip chip-${getTagColor(c)}${sup ? " chip-superseded" : ""}"${sup ? ` title="${escHtml(sup)}"` : ""}>${escHtml(c)}</span>`;
+            })
+            .join("");
           const profitVal = isSold ? (w.netProfit != null ? Number(w.netProfit) : round2((Number(w.salesPrice) || 0) - (Number(w.totalCost) || 0))) : null;
           const queued = inQueueSet.has(w.id);
-          const hasNote = Boolean((w.orderId || "").trim() || getCleanNoteBody(w));
+          const hasNote = Boolean((w.orderId || "").trim() || getCleanNoteBody(w) || (w.listingTitle || "").trim());
 
           return `
             <article class="watch-card" ${w.customColor ? `style="border-top: 4px solid ${escHtml(w.customColor)};"` : ""}>
@@ -1823,7 +1998,7 @@ function renderWatchesView() {
               <div class="watch-card-body">
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:4px;">
                   <div class="model-cell-title ${w.model ? "" : "model-empty"}">${escHtml((w.model || "").trim() || "+ Enter Model No.")}</div>
-                  <button type="button" class="note-btn ${hasNote ? "has-note" : ""}" data-open-note="${escHtml(w.id)}" data-note-hover="${escHtml(w.id)}">📝</button>
+                  <button type="button" class="note-btn ${hasNote ? "has-note" : ""}" data-open-note="${escHtml(w.id)}" data-note-hover="${escHtml(w.id)}" aria-label="Edit details and custom mod">${NOTE_EDIT_SVG}</button>
                 </div>
                 <div style="font-size:11.5px; color:var(--ink-secondary);">
                   ${escHtml(w.itemGrade || "Pre-Owned")} · ${escHtml(formatDateDisplay(w.purchaseDate))} · ${
@@ -2058,13 +2233,39 @@ function openChipPopover(watchId, anchorEl) {
   $("cost-popover").classList.add("hidden");
   state.popoverWatchId = watchId;
   state.popoverConditions = new Set(w.conditions || []);
-  document.querySelectorAll("#chip-popover-list [data-cond-tag]").forEach((btn) => {
-    btn.classList.toggle("selected", state.popoverConditions.has(btn.dataset.condTag));
-  });
+  rebuildConditionPickers();
+  $("cp-others-wrap")?.classList.toggle("hidden", !state.popoverConditions.has("Others"));
+  if ($("cp-others-text")) $("cp-others-text").value = "";
   const pop = $("chip-popover");
   pop.classList.remove("hidden");
   const rect = anchorEl.getBoundingClientRect();
-  positionFloatingCard(pop, rect.left - 16, rect.bottom - 6, 350, 260);
+  positionFloatingCard(pop, rect.left - 16, rect.bottom - 6, 360, 290);
+}
+
+function syncNotePopoverModUI() {
+  const m = state.npModState;
+  document.querySelectorAll("#np-part-group [data-np-part]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.npPart === (m.part || ""));
+  });
+  if ($("np-transparent")) $("np-transparent").checked = Boolean(m.transparent);
+  const curHex = (m.colorHex || "").toLowerCase();
+  document.querySelectorAll("#np-color-picker [data-np-color-hex]").forEach((btn) => {
+    btn.classList.toggle("selected", btn.dataset.npColorHex.toLowerCase() === curHex);
+  });
+  if ($("np-custom-color") && /^#[0-9a-f]{6}$/i.test(curHex)) {
+    $("np-custom-color").value = curHex;
+  }
+  const label = buildCustomModLabel(m);
+  if ($("np-mod-preview-text")) $("np-mod-preview-text").textContent = label || "None";
+  const dot = $("np-mod-preview-dot");
+  if (dot) {
+    if (m.colorHex) {
+      dot.style.background = m.colorHex;
+      dot.classList.remove("hidden");
+    } else {
+      dot.classList.add("hidden");
+    }
+  }
 }
 
 function openNotePopover(watchId, anchorEl) {
@@ -2075,15 +2276,18 @@ function openNotePopover(watchId, anchorEl) {
   $("note-hover-card").classList.add("hidden");
   state.notePopoverWatchId = watchId;
   const titleText = (w.model || "").trim() || w.orderId || "Watch";
-  $("note-popover-title").textContent = `Notes — ${titleText}`;
+  $("note-popover-title").textContent = `Details & Mod — ${titleText}`;
   $("np-order-id").value = w.orderId || "";
   $("np-listing-title").value = w.listingTitle || "";
   $("np-notes").value = getCleanNoteBody(w);
+  state.npModState = inferCustomModFromWatch(w, getEffectiveColorPresets());
+  if ($("np-mod-extra")) $("np-mod-extra").value = state.npModState.extraNote || "";
+  rebuildColorPickers();
+  syncNotePopoverModUI();
   const pop = $("note-popover");
   pop.classList.remove("hidden");
   const rect = anchorEl.getBoundingClientRect();
-  positionFloatingCard(pop, rect.left - 16, rect.bottom - 6, 370, 320);
-  setTimeout(() => $("np-notes").focus(), 40);
+  positionFloatingCard(pop, rect.left - 16, rect.bottom - 6, 385, 430);
 }
 
 function getCostPopoverValues() {
@@ -3400,18 +3604,60 @@ function renderAll() {
 }
 
 // ==================== WATCH ADD / EDIT MODAL ====================
-function syncConditionChipsUI() {
-  document.querySelectorAll("#wf-condition-picker [data-cond-tag]").forEach((btn) => {
-    btn.classList.toggle("selected", state.selectedConditions.has(btn.dataset.condTag));
+function switchWatchModalTab(tab = "core") {
+  state.watchModalTab = tab;
+  ["core", "cond", "cost"].forEach((t) => {
+    $(`wf-tab-${t}`)?.classList.toggle("hidden", t !== tab);
+  });
+  document.querySelectorAll("#wf-modal-tabs [data-wf-tab]").forEach((btn) => {
+    const active = btn.dataset.wfTab === tab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
   });
 }
 
+function syncConditionChipsUI() {
+  rebuildConditionPickers();
+  $("wf-others-wrap")?.classList.toggle("hidden", !state.selectedConditions.has("Others"));
+}
+
 function syncColorPickerUI() {
-  const cur = (state.selectedCustomColor || "").toLowerCase();
-  document.querySelectorAll("#wf-color-picker [data-color-hex]").forEach((btn) => {
-    btn.classList.toggle("selected", btn.dataset.colorHex.toLowerCase() === cur);
+  const m = state.wfModState;
+  state.selectedCustomColor = m.colorHex || "";
+
+  document.querySelectorAll("#wf-part-group [data-mod-part]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.modPart === (m.part || ""));
   });
-  $("wf-custom-color").value = cur && /^#[0-9a-f]{6}$/i.test(cur) ? cur : "#ffffff";
+  if ($("wf-custom-transparent")) $("wf-custom-transparent").checked = Boolean(m.transparent);
+
+  const cur = (m.colorHex || "").toLowerCase();
+  document.querySelectorAll("#wf-color-picker [data-color-hex]").forEach((btn) => {
+    const matchHex = btn.dataset.colorHex.toLowerCase() === cur;
+    const matchLabel = !m.colorName || (btn.dataset.colorLabel || "").toLowerCase() === m.colorName.toLowerCase();
+    btn.classList.toggle("selected", matchHex && (cur === "" || matchLabel));
+  });
+  if ($("wf-custom-color")) {
+    $("wf-custom-color").value = cur && /^#[0-9a-f]{6}$/i.test(cur) ? cur : "#3c78d8";
+  }
+
+  const label = buildCustomModLabel(m);
+  if ($("wf-mod-preview-text")) $("wf-mod-preview-text").textContent = label || "No Custom Mod";
+  const dot = $("wf-mod-preview-dot");
+  if (dot) {
+    if (m.colorHex) {
+      dot.style.background = m.colorHex;
+      dot.classList.remove("hidden");
+    } else {
+      dot.classList.add("hidden");
+    }
+  }
+  const hint = $("wf-cond-mod-hint");
+  if (hint) {
+    hint.textContent = label
+      ? `Active Mod: ${label} — replaced Bezel/Band defect chips are automatically greyed out & struck through.`
+      : "Select Custom Bezel/Band in Tab 1 to auto-strike replaced defects.";
+  }
+  syncConditionChipsUI();
 }
 
 function updateWatchPreviewPhoto(url) {
@@ -3496,21 +3742,36 @@ function recalculateWatchModal(sourceField = "") {
   $("wf-calc-fx").textContent = vals.foreignCurrency !== "HKD" && calc.fxRate > 0 ? `Effective Ex.Rate: ${calc.fxRate.toFixed(5)}` : "";
   $("wf-calc-profit").textContent =
     calc.netProfit != null ? `Net Profit: ${calc.netProfit >= 0 ? "+" : ""}${formatHKD(calc.netProfit)} (${calc.roiPct ?? 0}%)` : "";
+
+  const metaEl = $("wf-header-meta");
+  if (metaEl) {
+    const b = $("wf-batch").value.trim().replace(/^#/, "");
+    const st = $("wf-status").value || "";
+    metaEl.textContent = `${b ? `#${b} · ` : ""}Total Cost: ${formatHKD(calc.totalCost)}${st ? ` · ${st}` : ""}`;
+  }
 }
 
 function openWatchModal(watchId = null, prefillBatchId = null) {
   $("watch-form").reset();
   $("wf-paste-wrap").classList.add("hidden");
   $("lot-split-helper").classList.add("hidden");
+  if ($("wf-ocr-details")) $("wf-ocr-details").open = false;
   $("wf-lot-count").value = "1";
   $("wf-lot-models").value = "";
   $("ocr-status").textContent = "";
   $("wf-upload-status").textContent = "";
+  if ($("wf-new-color-name")) $("wf-new-color-name").value = "";
+  if ($("wf-others-text")) $("wf-others-text").value = "";
+  state.tagManageMode = false;
+  $("wf-tag-manager")?.classList.add("hidden");
   state.selectedConditions.clear();
   state.selectedCustomColor = "";
+  state.wfModState = { part: "", colorHex: "", colorName: "", transparent: false, extraNote: "" };
   state.watchFormDirty = false;
   state.watchModalPhotos = [];
   state.watchModalPhotoBytes = {};
+  switchWatchModalTab("core");
+  rebuildColorPickers();
 
   if (watchId) {
     const w = state.watches.find((x) => x.id === watchId);
@@ -3530,9 +3791,10 @@ function openWatchModal(watchId = null, prefillBatchId = null) {
     renderWatchModalPhotosStrip();
 
     (w.conditions || []).forEach((c) => state.selectedConditions.add(c));
-    state.selectedCustomColor = w.customColor || "";
+    state.wfModState = inferCustomModFromWatch(w, getEffectiveColorPresets());
+    state.selectedCustomColor = state.wfModState.colorHex || "";
     $("wf-location").value = w.location || "";
-    $("wf-mod-note").value = w.modNote || "";
+    $("wf-mod-note").value = state.wfModState.extraNote || "";
     $("wf-listing-title").value = w.listingTitle || "";
     $("wf-label-notes").value = getCleanNoteBody(w);
 
@@ -3571,7 +3833,6 @@ function openWatchModal(watchId = null, prefillBatchId = null) {
     $("btn-delete-watch").classList.add("hidden");
   }
 
-  syncConditionChipsUI();
   syncColorPickerUI();
   recalculateWatchModal();
   openModal("watch-modal");
@@ -3633,6 +3894,15 @@ async function handleSaveWatch(e) {
 
   const labelNotes = $("wf-label-notes").value.trim();
   const orderId = $("wf-order-id").value.trim();
+  const modExtraNote = $("wf-mod-note").value.trim();
+  state.wfModState.extraNote = modExtraNote;
+  const computedModNote = buildCustomModLabel(state.wfModState);
+
+  const pendingOthers = ($("wf-others-text")?.value || "").trim();
+  if (state.selectedConditions.has("Others") && pendingOthers) {
+    state.selectedConditions.delete("Others");
+    state.selectedConditions.add(`Others: ${pendingOthers}`);
+  }
 
   const baseDoc = {
     batchId: $("wf-batch").value.trim().replace(/^#/, ""),
@@ -3644,8 +3914,12 @@ async function handleSaveWatch(e) {
     itemGrade: $("wf-grade").value,
     conditions: [...state.selectedConditions],
     location: $("wf-location").value.trim(),
-    modNote: $("wf-mod-note").value.trim(),
-    customColor: state.selectedCustomColor || "",
+    customPart: state.wfModState.part || "",
+    customColor: state.wfModState.colorHex || "",
+    customColorName: state.wfModState.colorName || "",
+    customTransparent: Boolean(state.wfModState.transparent),
+    customExtraNote: modExtraNote,
+    modNote: computedModNote,
     listingTitle: $("wf-listing-title").value.trim(),
     labelNotes,
     cellNote: [orderId, labelNotes].filter(Boolean).join("\n"),
@@ -3777,13 +4051,62 @@ async function handleSaveWatch(e) {
   }
 }
 
+async function saveCustomConditionTags(nextTags) {
+  const before = cloneDoc(state.settings);
+  const after = { ...cloneDoc(state.settings), customConditionTags: nextTags };
+  await commitTrackedChange({
+    actionType: "Settings",
+    summary: "Updated custom Condition Tags",
+    settingsChange: { before, after }
+  });
+  rebuildConditionPickers();
+}
+
+async function saveCustomColorPresets(nextPresets) {
+  const before = cloneDoc(state.settings);
+  const after = { ...cloneDoc(state.settings), customColorPresets: nextPresets };
+  await commitTrackedChange({
+    actionType: "Settings",
+    summary: "Updated custom Color Presets",
+    settingsChange: { before, after }
+  });
+  rebuildColorPickers();
+  syncColorPickerUI();
+}
+
+async function maybeDeleteUnsharedCloudinaryPhotos(deletingWatches, allWatchesBeforeDelete) {
+  if (state.settings.autoDeleteCloudinaryPhotos === false) return { deletedCount: 0, sharedCount: 0, skipped: true };
+  const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+  if (!fetcherUrl) return { deletedCount: 0, sharedCount: 0, skipped: true };
+
+  const { publicIds, sharedCount } = findUnsharedCloudinaryPublicIds(deletingWatches, allWatchesBeforeDelete, state.parts);
+  if (!publicIds.length) return { deletedCount: 0, sharedCount, skipped: false };
+
+  try {
+    const res = await deleteCloudinaryPublicIds(fetcherUrl, publicIds);
+    if (res.deletedCount > 0) {
+      refreshLiveCloudinaryUsage({ silent: true });
+    }
+    return { deletedCount: res.deletedCount, sharedCount, errors: res.errors || [] };
+  } catch (err) {
+    return { deletedCount: 0, sharedCount, errors: [err.message] };
+  }
+}
+
 async function handleDeleteWatch() {
   const id = $("wf-id").value;
   if (!id) return;
   const w = state.watches.find((x) => x.id === id);
   if (!w) return;
-  if (!confirm(`Delete ${w.model || w.orderId || "this watch"} permanently?`)) return;
 
+  const autoDel = state.settings.autoDeleteCloudinaryPhotos !== false && Boolean((state.settings.listingFetcherUrl || "").trim());
+  const { publicIds, sharedCount } = findUnsharedCloudinaryPublicIds([w], state.watches, state.parts);
+  const cloudNote = autoDel && publicIds.length
+    ? `\n\n☁ ${publicIds.length} unshared Cloudinary photo(s) will also be deleted${sharedCount ? ` (${sharedCount} shared photo(s) preserved)` : ""}.`
+    : "";
+  if (!confirm(`Delete ${w.model || w.orderId || "this watch"} permanently?${cloudNote}`)) return;
+
+  const snapshotBefore = [...state.watches];
   try {
     await commitTrackedChange({
       actionType: "Watch Delete",
@@ -3791,9 +4114,207 @@ async function handleDeleteWatch() {
       watchChanges: [{ id, before: cloneDoc(w), after: null }]
     });
     closeModal("watch-modal", true);
-    toast("Watch deleted (Ctrl+Z to undo).");
+    const cloudRes = await maybeDeleteUnsharedCloudinaryPhotos([w], snapshotBefore);
+    if (cloudRes.deletedCount > 0) {
+      toast(`Watch deleted & ${cloudRes.deletedCount} unshared Cloudinary photo(s) removed!`, "success");
+    } else if (cloudRes.errors?.length) {
+      toast(`Watch deleted (Cloudinary cleanup skipped: ${cloudRes.errors[0]}).`, "info");
+    } else {
+      toast("Watch deleted (Ctrl+Z to undo).");
+    }
   } catch (err) {
     toast(`Delete failed: ${err.message}`, "error");
+  }
+}
+
+function renderCloudinaryCleanupBox() {
+  const box = $("cloud-cleanup-box");
+  if (!box) return;
+  const scan = state.cloudCleanupScan;
+  if (!scan) {
+    box.classList.add("hidden");
+    return;
+  }
+  box.classList.remove("hidden");
+  const totalRemovable = scan.orphans.length + scan.duplicates.length;
+  const totalBytes =
+    scan.orphans.reduce((s, r) => s + (r.bytes || 0), 0) +
+    scan.duplicates.reduce((s, d) => s + (d.duplicate.bytes || 0), 0);
+
+  const previewThumbs = [...scan.orphans, ...scan.duplicates.map((d) => d.duplicate)]
+    .slice(0, 40)
+    .map((r) => `<img src="${escHtml(getPhotoUrl(r.secure_url, "thumb"))}" title="${escHtml(`${r.public_id} (${formatBytesHuman(r.bytes)})`)}" loading="lazy" />`)
+    .join("");
+
+  box.innerHTML = `
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+      <strong>☁ Cloudinary Scan Results (${scan.totalCloud} total assets in cloud)</strong>
+      <button id="btn-close-cloud-cleanup" type="button" class="btn btn-ghost btn-xs">✕</button>
+    </div>
+    <div class="cloud-cleanup-grid">
+      <div class="cloud-cleanup-stat"><span>Active / Referenced</span><strong style="color:var(--profit);">${scan.referencedCount}</strong></div>
+      <div class="cloud-cleanup-stat"><span>Orphaned (Unlinked)</span><strong style="color:var(--accent-ink);">${scan.orphans.length}</strong></div>
+      <div class="cloud-cleanup-stat"><span>Exact Duplicates</span><strong style="color:var(--brand-blue);">${scan.duplicates.length}</strong></div>
+    </div>
+    <div style="font-size:11.5px; color:var(--ink-secondary);">
+      Reclaimable storage: <strong class="mono">${formatBytesHuman(totalBytes)}</strong> across <strong>${totalRemovable}</strong> unused/duplicate asset(s).
+      ${scan.rewireCount ? ` (${scan.rewireCount} watch(es) will auto-point to the kept copy before deleting duplicates.)` : ""}
+    </div>
+    ${previewThumbs ? `<div class="cloud-cleanup-thumbs">${previewThumbs}${totalRemovable > 40 ? `<span style="font-size:11px; color:var(--ink-muted); align-self:center; padding:0 6px;">+${totalRemovable - 40} more…</span>` : ""}</div>` : ""}
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px;">
+      ${
+        totalRemovable > 0
+          ? `<button id="btn-run-cloud-cleanup" type="button" class="btn btn-danger btn-xs">🗑 Delete ${totalRemovable} Unused &amp; Duplicate Photo(s) (${formatBytesHuman(totalBytes)})</button>`
+          : `<span class="chip chip-green">✓ Your Cloudinary storage is completely clean!</span>`
+      }
+      <span id="cloud-cleanup-status" style="font-size:11.5px; font-weight:600; color:var(--ink-secondary);"></span>
+    </div>
+  `;
+}
+
+async function handleScanCloudinaryCleanup() {
+  const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+  if (!fetcherUrl) {
+    return toast("Configure Option 6B Apps Script URL in Section 6 first.", "info");
+  }
+  const btn = $("btn-scan-cloud-cleanup");
+  const statusEl = $("photo-sync-status");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "Scanning Cloudinary assets vs Watch List...";
+  try {
+    // Scan full account (no folder prefix filter) so older root uploads or different folder names are also caught
+    const resources = await fetchCloudinaryResources(fetcherUrl, "");
+    const refPidToWatches = new Map();
+    for (const w of state.watches) {
+      for (const u of getWatchPhotos(w)) {
+        const pid = extractCloudinaryPublicId(u);
+        if (!pid) continue;
+        if (!refPidToWatches.has(pid)) refPidToWatches.set(pid, []);
+        refPidToWatches.get(pid).push(w.id);
+      }
+    }
+    const refPartPids = new Set();
+    for (const p of state.parts) {
+      const pid = extractCloudinaryPublicId(p?.photoUrl || "");
+      if (pid) refPartPids.add(pid);
+    }
+
+    const isReferenced = (pid) => refPidToWatches.has(pid) || refPartPids.has(pid);
+
+    // Group by etag (MD5 content hash) to detect exact duplicates
+    const byEtag = new Map();
+    for (const r of resources) {
+      if (!r.etag) continue;
+      if (!byEtag.has(r.etag)) byEtag.set(r.etag, []);
+      byEtag.get(r.etag).push(r);
+    }
+
+    const duplicates = [];
+    const dupPidSet = new Set();
+    const rewireWatchIds = new Set();
+
+    for (const grp of byEtag.values()) {
+      if (grp.length < 2) continue;
+      // Keep 1 canonical asset: prefer one referenced by a watch/part, otherwise oldest
+      grp.sort((a, b) => {
+        const ar = isReferenced(a.public_id) ? 0 : 1;
+        const br = isReferenced(b.public_id) ? 0 : 1;
+        if (ar !== br) return ar - br;
+        return String(a.created_at || "").localeCompare(String(b.created_at || ""));
+      });
+      const keep = grp[0];
+      for (let i = 1; i < grp.length; i++) {
+        const dup = grp[i];
+        dupPidSet.add(dup.public_id);
+        duplicates.push({ keep, duplicate: dup });
+        (refPidToWatches.get(dup.public_id) || []).forEach((wid) => rewireWatchIds.add(wid));
+      }
+    }
+
+    const orphans = resources.filter((r) => !isReferenced(r.public_id) && !dupPidSet.has(r.public_id));
+    const referencedCount = resources.filter((r) => isReferenced(r.public_id)).length;
+
+    state.cloudCleanupScan = {
+      totalCloud: resources.length,
+      referencedCount,
+      orphans,
+      duplicates,
+      rewireCount: rewireWatchIds.size
+    };
+    renderCloudinaryCleanupBox();
+    if (statusEl) {
+      statusEl.textContent = `Found ${orphans.length} orphaned + ${duplicates.length} duplicate asset(s) across ${resources.length} Cloudinary files.`;
+    }
+    toast(`Scan complete: ${orphans.length} orphaned, ${duplicates.length} duplicate.`, "success");
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Scan error: ${err.message}`;
+    toast(`Cloudinary scan failed: ${err.message}`, "error");
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleRunCloudinaryCleanup() {
+  const scan = state.cloudCleanupScan;
+  if (!scan) return;
+  const fetcherUrl = (state.settings.listingFetcherUrl || "").trim();
+  if (!fetcherUrl) return;
+
+  const idsToDelete = [
+    ...scan.orphans.map((r) => r.public_id),
+    ...scan.duplicates.map((d) => d.duplicate.public_id)
+  ];
+  if (!idsToDelete.length) return;
+  if (!confirm(`Permanently delete ${idsToDelete.length} unused/duplicate photo(s) from Cloudinary?\n\nActive photos linked to your watches will NOT be touched.`)) return;
+
+  const runBtn = $("btn-run-cloud-cleanup");
+  const stEl = $("cloud-cleanup-status");
+  if (runBtn) runBtn.disabled = true;
+  if (stEl) stEl.textContent = "Rewiring duplicates & deleting unused Cloudinary assets...";
+
+  try {
+    // 1. If any watches referenced a duplicate copy, re-point them to the kept canonical URL first!
+    const dupPidToKeepUrl = new Map(scan.duplicates.map((d) => [d.duplicate.public_id, d.keep.secure_url]));
+    const watchChanges = [];
+    if (dupPidToKeepUrl.size) {
+      for (const w of state.watches) {
+        const photos = getWatchPhotos(w);
+        let changed = false;
+        const nextPhotos = [];
+        for (const u of photos) {
+          const pid = extractCloudinaryPublicId(u);
+          const rep = pid && dupPidToKeepUrl.has(pid) ? dupPidToKeepUrl.get(pid) : u;
+          if (rep !== u) changed = true;
+          if (rep && !nextPhotos.includes(rep)) nextPhotos.push(rep);
+        }
+        if (changed) {
+          const before = cloneDoc(w);
+          const after = { ...cloneDoc(w), photos: nextPhotos, photoUrl: nextPhotos[0] || "" };
+          watchChanges.push({ id: w.id, before, after });
+        }
+      }
+      if (watchChanges.length) {
+        await commitTrackedChange({
+          actionType: "Cleanup",
+          summary: `Deduplicated Cloudinary photo URLs on ${watchChanges.length} watch(es)`,
+          watchChanges
+        });
+      }
+    }
+
+    // 2. Delete orphans + redundant duplicates via Apps Script Admin API
+    const delRes = await deleteCloudinaryPublicIds(fetcherUrl, idsToDelete);
+    state.cloudCleanupScan = null;
+    renderCloudinaryCleanupBox();
+    await refreshLiveCloudinaryUsage({ silent: true });
+    const msg = `Deleted ${delRes.deletedCount}/${idsToDelete.length} unused/duplicate photo(s) from Cloudinary!` +
+      (delRes.errors.length ? ` (${delRes.errors[0]})` : "");
+    if ($("photo-sync-status")) $("photo-sync-status").textContent = msg;
+    toast(msg, delRes.deletedCount > 0 ? "success" : "info");
+  } catch (err) {
+    if (stEl) stEl.textContent = `Cleanup error: ${err.message}`;
+    toast(`Cleanup failed: ${err.message}`, "error");
+    if (runBtn) runBtn.disabled = false;
   }
 }
 
@@ -4365,6 +4886,10 @@ function wireEvents() {
     state.themePalette.lightPreset = btn.dataset.tpLight;
     state.themePalette.lightTopbar = "";
     state.themePalette.lightThead = "";
+    state.themePalette.lightSurface = "";
+    state.themePalette.lightRowAlt = "";
+    state.themePalette.lightBtn = "";
+    state.themePalette.lightAccent = "";
     localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
     applyTheme("light");
     renderThemePopover();
@@ -4375,21 +4900,38 @@ function wireEvents() {
     state.themePalette.darkPreset = btn.dataset.tpDark;
     state.themePalette.darkTopbar = "";
     state.themePalette.darkThead = "";
+    state.themePalette.darkSurface = "";
+    state.themePalette.darkRowAlt = "";
+    state.themePalette.darkBtn = "";
+    state.themePalette.darkAccent = "";
     localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
     applyTheme("dark");
     renderThemePopover();
   });
-  $("tp-topbar-color").addEventListener("input", (e) => {
-    const mode = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    if (mode === "dark") state.themePalette.darkTopbar = e.target.value;
-    else state.themePalette.lightTopbar = e.target.value;
+  [
+    ["tp-topbar-color", "lightTopbar", "darkTopbar"],
+    ["tp-thead-color", "lightThead", "darkThead"],
+    ["tp-surface-color", "lightSurface", "darkSurface"],
+    ["tp-rowalt-color", "lightRowAlt", "darkRowAlt"],
+    ["tp-btn-color", "lightBtn", "darkBtn"],
+    ["tp-accent-color", "lightAccent", "darkAccent"]
+  ].forEach(([elId, lightKey, darkKey]) => {
+    $(elId)?.addEventListener("input", (e) => {
+      const mode = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+      state.themePalette[mode === "dark" ? darkKey : lightKey] = e.target.value;
+      localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
+      applyThemePalette();
+    });
+  });
+  $("tp-font-family")?.addEventListener("change", (e) => {
+    state.themePalette.fontFamily = e.target.value || "jakarta";
     localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
     applyThemePalette();
   });
-  $("tp-thead-color").addEventListener("input", (e) => {
-    const mode = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    if (mode === "dark") state.themePalette.darkThead = e.target.value;
-    else state.themePalette.lightThead = e.target.value;
+  $("tp-font-size-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-font-size]");
+    if (!btn) return;
+    state.themePalette.fontSize = btn.dataset.fontSize || "m";
     localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
     applyThemePalette();
   });
@@ -4399,15 +4941,25 @@ function wireEvents() {
       state.themePalette.darkPreset = DEFAULT_THEME_PALETTE.darkPreset;
       state.themePalette.darkTopbar = "";
       state.themePalette.darkThead = "";
+      state.themePalette.darkSurface = "";
+      state.themePalette.darkRowAlt = "";
+      state.themePalette.darkBtn = "";
+      state.themePalette.darkAccent = "";
     } else {
       state.themePalette.lightPreset = DEFAULT_THEME_PALETTE.lightPreset;
       state.themePalette.lightTopbar = "";
       state.themePalette.lightThead = "";
+      state.themePalette.lightSurface = "";
+      state.themePalette.lightRowAlt = "";
+      state.themePalette.lightBtn = "";
+      state.themePalette.lightAccent = "";
     }
+    state.themePalette.fontFamily = DEFAULT_THEME_PALETTE.fontFamily;
+    state.themePalette.fontSize = DEFAULT_THEME_PALETTE.fontSize;
     localStorage.setItem("wl_theme_palette_v1", JSON.stringify(state.themePalette));
     applyThemePalette();
     renderThemePopover();
-    toast("Reset theme colors to default.", "info");
+    toast("Reset theme colors & font to default.", "info");
   });
   $("btn-tp-save").addEventListener("click", async () => {
     try {
@@ -4811,7 +5363,13 @@ function wireEvents() {
   $("btn-bulk-delete").addEventListener("click", async () => {
     const targets = state.watches.filter((w) => state.selectedWatchIds.has(w.id));
     if (!targets.length) return;
-    if (!confirm(`Delete ${targets.length} selected watch(es)?\n\nYou can undo this with Ctrl+Z.`)) return;
+    const autoDel = state.settings.autoDeleteCloudinaryPhotos !== false && Boolean((state.settings.listingFetcherUrl || "").trim());
+    const { publicIds, sharedCount } = findUnsharedCloudinaryPublicIds(targets, state.watches, state.parts);
+    const cloudNote = autoDel && publicIds.length
+      ? `\n\n☁ ${publicIds.length} unshared Cloudinary photo(s) will also be deleted${sharedCount ? ` (${sharedCount} shared photo(s) preserved)` : ""}.`
+      : "";
+    if (!confirm(`Delete ${targets.length} selected watch(es)?\n\nYou can undo this with Ctrl+Z.${cloudNote}`)) return;
+    const snapshotBefore = [...state.watches];
     try {
       await commitTrackedChange({
         actionType: "Watch Delete",
@@ -4821,7 +5379,14 @@ function wireEvents() {
       state.selectedWatchIds.clear();
       state.lastCheckedWatchId = null;
       updateSelectionUI();
-      toast(`Deleted ${targets.length} watch(es) (Ctrl+Z to undo).`, "info");
+      const cloudRes = await maybeDeleteUnsharedCloudinaryPhotos(targets, snapshotBefore);
+      if (cloudRes.deletedCount > 0) {
+        toast(`Deleted ${targets.length} watch(es) & ${cloudRes.deletedCount} unshared Cloudinary photo(s)!`, "success");
+      } else if (cloudRes.errors?.length) {
+        toast(`Deleted ${targets.length} watch(es) (Cloudinary cleanup skipped: ${cloudRes.errors[0]}).`, "info");
+      } else {
+        toast(`Deleted ${targets.length} watch(es) (Ctrl+Z to undo).`, "info");
+      }
     } catch (err) {
       toast(`Bulk delete failed: ${err.message}`, "error");
     }
@@ -4864,12 +5429,37 @@ function wireEvents() {
     if (state.popoverConditions.has(tag)) state.popoverConditions.delete(tag);
     else state.popoverConditions.add(tag);
     btn.classList.toggle("selected", state.popoverConditions.has(tag));
+    $("cp-others-wrap")?.classList.toggle("hidden", !state.popoverConditions.has("Others"));
+    if (tag === "Others" && state.popoverConditions.has("Others")) {
+      $("cp-others-text")?.focus();
+    }
+  });
+  const applyChipPopoverOthers = () => {
+    const txt = ($("cp-others-text")?.value || "").trim();
+    if (!txt) return;
+    state.popoverConditions.delete("Others");
+    state.popoverConditions.add(`Others: ${txt}`);
+    if ($("cp-others-text")) $("cp-others-text").value = "";
+    $("cp-others-wrap")?.classList.add("hidden");
+    rebuildConditionPickers();
+  };
+  $("btn-cp-apply-others")?.addEventListener("click", applyChipPopoverOthers);
+  $("cp-others-text")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyChipPopoverOthers();
+    }
   });
   $("btn-close-chip-popover").addEventListener("click", () => $("chip-popover").classList.add("hidden"));
   $("btn-save-chip-popover").addEventListener("click", async () => {
     const id = state.popoverWatchId;
     const w = state.watches.find((x) => x.id === id);
     if (!w) return;
+    const pendingOthers = ($("cp-others-text")?.value || "").trim();
+    if (state.popoverConditions.has("Others") && pendingOthers) {
+      state.popoverConditions.delete("Others");
+      state.popoverConditions.add(`Others: ${pendingOthers}`);
+    }
     const conditions = [...state.popoverConditions];
     try {
       await commitTrackedChange({
@@ -4884,7 +5474,51 @@ function wireEvents() {
     }
   });
 
-  // Inline Note Popover
+  // Inline Note & Custom Mod Popover
+  $("np-part-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-np-part]");
+    if (!btn) return;
+    state.npModState.part = btn.dataset.npPart || "";
+    if (!state.npModState.part) {
+      state.npModState.colorHex = "";
+      state.npModState.colorName = "";
+      state.npModState.transparent = false;
+    }
+    syncNotePopoverModUI();
+  });
+  $("np-transparent")?.addEventListener("change", (e) => {
+    state.npModState.transparent = Boolean(e.target.checked);
+    if (state.npModState.transparent && !state.npModState.part) {
+      state.npModState.part = "bezel";
+    }
+    syncNotePopoverModUI();
+  });
+  $("np-color-picker")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-np-color-hex]");
+    if (!btn) return;
+    state.npModState.colorHex = btn.dataset.npColorHex || "";
+    state.npModState.colorName = btn.dataset.npColorLabel || "";
+    if (state.npModState.colorHex && !state.npModState.part) {
+      state.npModState.part = "bezel";
+    }
+    syncNotePopoverModUI();
+  });
+  $("np-custom-color")?.addEventListener("input", (e) => {
+    const hex = e.target.value;
+    state.npModState.colorHex = hex === "#ffffff" ? "" : hex;
+    if (state.npModState.colorHex) {
+      const match = getEffectiveColorPresets().find((p) => p.hex.toLowerCase() === state.npModState.colorHex.toLowerCase());
+      state.npModState.colorName = match ? match.label : "Custom";
+      if (!state.npModState.part) state.npModState.part = "bezel";
+    } else {
+      state.npModState.colorName = "";
+    }
+    syncNotePopoverModUI();
+  });
+  $("np-mod-extra")?.addEventListener("input", (e) => {
+    state.npModState.extraNote = e.target.value;
+    syncNotePopoverModUI();
+  });
   $("btn-close-note-popover").addEventListener("click", () => $("note-popover").classList.add("hidden"));
   $("btn-save-note-popover").addEventListener("click", async () => {
     const id = state.notePopoverWatchId;
@@ -4894,16 +5528,26 @@ function wireEvents() {
     const listingTitle = $("np-listing-title").value.trim();
     const labelNotes = $("np-notes").value.trim();
     const cellNote = [orderId, labelNotes].filter(Boolean).join("\n");
+    const m = state.npModState;
+    const modNote = buildCustomModLabel(m);
+    const modPatch = {
+      customPart: m.part || "",
+      customColor: m.colorHex || "",
+      customColorName: m.colorName || "",
+      customTransparent: Boolean(m.transparent),
+      customExtraNote: (m.extraNote || "").trim(),
+      modNote
+    };
     try {
       await commitTrackedChange({
         actionType: "Inline Edit",
-        summary: `Updated notes for ${w.model || orderId || "watch"}`,
-        watchChanges: [{ id, before: cloneDoc(w), after: { ...cloneDoc(w), orderId, listingTitle, labelNotes, cellNote } }]
+        summary: `Updated details & mod for ${w.model || orderId || "watch"}`,
+        watchChanges: [{ id, before: cloneDoc(w), after: { ...cloneDoc(w), orderId, listingTitle, labelNotes, cellNote, ...modPatch } }]
       });
       $("note-popover").classList.add("hidden");
-      toast(`Saved note for ${w.model || orderId || "watch"}`, "success");
+      toast(`Saved details & mod for ${w.model || orderId || "watch"}`, "success");
     } catch (err) {
-      toast(`Failed to save note: ${err.message}`, "error");
+      toast(`Failed to save details: ${err.message}`, "error");
     }
   });
 
@@ -4946,18 +5590,100 @@ function wireEvents() {
   });
   $("btn-save-cost-popover").addEventListener("click", saveCostPopover);
 
-  // Custom Colorway Picker in Watch Modal
-  $("wf-color-picker").addEventListener("click", (e) => {
+  // Watch Modal 3-Tab Switcher & Custom Bezel/Band/Transparent Builder
+  $("wf-modal-tabs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-wf-tab]");
+    if (!btn) return;
+    switchWatchModalTab(btn.dataset.wfTab || "core");
+  });
+  $("wf-part-group")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-mod-part]");
+    if (!btn) return;
+    state.wfModState.part = btn.dataset.modPart || "";
+    if (!state.wfModState.part) {
+      state.wfModState.colorHex = "";
+      state.wfModState.colorName = "";
+      state.wfModState.transparent = false;
+    }
+    state.watchFormDirty = true;
+    syncColorPickerUI();
+  });
+  $("wf-custom-transparent")?.addEventListener("change", (e) => {
+    state.wfModState.transparent = Boolean(e.target.checked);
+    if (state.wfModState.transparent && !state.wfModState.part) {
+      state.wfModState.part = "bezel";
+    }
+    state.watchFormDirty = true;
+    syncColorPickerUI();
+  });
+  $("wf-mod-note")?.addEventListener("input", (e) => {
+    state.wfModState.extraNote = e.target.value;
+    state.watchFormDirty = true;
+    syncColorPickerUI();
+  });
+  $("wf-color-picker").addEventListener("click", async (e) => {
+    const delBtn = e.target.closest("[data-del-color-hex]");
+    if (delBtn) {
+      e.stopPropagation();
+      const delHex = (delBtn.dataset.delColorHex || "").toLowerCase();
+      const delLabel = (delBtn.dataset.delColorLabel || "").toLowerCase();
+      if (!confirm(`Remove saved custom color "${delBtn.dataset.delColorLabel}"?`)) return;
+      const cur = Array.isArray(state.settings.customColorPresets) ? state.settings.customColorPresets : [];
+      const next = cur.filter((p) => !((p.hex || "").toLowerCase() === delHex && (p.label || "").toLowerCase() === delLabel));
+      try {
+        await saveCustomColorPresets(next);
+        toast(`Removed color preset "${delBtn.dataset.delColorLabel}"`, "info");
+      } catch (err) {
+        toast(`Failed to remove color preset: ${err.message}`, "error");
+      }
+      return;
+    }
     const btn = e.target.closest("[data-color-hex]");
     if (!btn) return;
-    state.selectedCustomColor = btn.dataset.colorHex;
+    state.wfModState.colorHex = btn.dataset.colorHex || "";
+    state.wfModState.colorName = btn.dataset.colorLabel || "";
+    if (state.wfModState.colorHex && !state.wfModState.part) {
+      state.wfModState.part = "bezel";
+    }
     state.watchFormDirty = true;
     syncColorPickerUI();
   });
   $("wf-custom-color").addEventListener("input", (e) => {
-    state.selectedCustomColor = e.target.value === "#ffffff" ? "" : e.target.value;
+    const hex = e.target.value;
+    state.wfModState.colorHex = hex === "#ffffff" ? "" : hex;
+    if (state.wfModState.colorHex) {
+      const typedName = ($("wf-new-color-name")?.value || "").trim();
+      const match = getEffectiveColorPresets().find((p) => p.hex.toLowerCase() === state.wfModState.colorHex.toLowerCase());
+      state.wfModState.colorName = typedName || (match ? match.label : "Custom");
+      if (!state.wfModState.part) state.wfModState.part = "bezel";
+    } else {
+      state.wfModState.colorName = "";
+    }
     state.watchFormDirty = true;
     syncColorPickerUI();
+  });
+  $("btn-wf-save-color")?.addEventListener("click", async () => {
+    const hex = ($("wf-custom-color")?.value || "").trim();
+    const label = ($("wf-new-color-name")?.value || "").trim();
+    if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return toast("Pick a valid color first.", "info");
+    if (!label) {
+      $("wf-new-color-name")?.focus();
+      return toast("Enter a name for this custom color (e.g. Teal, Neon Pink).", "info");
+    }
+    const cur = Array.isArray(state.settings.customColorPresets) ? [...state.settings.customColorPresets] : [];
+    const exists = getEffectiveColorPresets().some((p) => p.label.toLowerCase() === label.toLowerCase() && p.hex.toLowerCase() === hex.toLowerCase());
+    if (!exists) cur.push({ hex, label });
+    state.wfModState.colorHex = hex;
+    state.wfModState.colorName = label;
+    if (!state.wfModState.part) state.wfModState.part = "bezel";
+    state.watchFormDirty = true;
+    try {
+      await saveCustomColorPresets(cur);
+      if ($("wf-new-color-name")) $("wf-new-color-name").value = "";
+      toast(`Saved custom color "${label}"!`, "success");
+    } catch (err) {
+      toast(`Failed to save custom color: ${err.message}`, "error");
+    }
   });
 
   // Unified Hover Cards (Photo Zoom, Order ID & Remarks Note Card, Cost Breakdown Card)
@@ -5393,8 +6119,23 @@ function wireEvents() {
 
   $("btn-bk-commit").addEventListener("click", handleBulkCommit);
 
-  // Watch form interactions
-  $("wf-condition-picker").addEventListener("click", (e) => {
+  // Watch form interactions (Condition Chips + Tag Manager + Others)
+  $("wf-condition-picker").addEventListener("click", async (e) => {
+    const delBtn = e.target.closest("[data-remove-tag]");
+    if (delBtn) {
+      e.stopPropagation();
+      const rmTag = delBtn.dataset.removeTag;
+      if (!confirm(`Remove condition tag "${rmTag}" from your tag list?`)) return;
+      const next = getEffectiveConditionTags().filter((t) => t.tag !== rmTag);
+      state.selectedConditions.delete(rmTag);
+      try {
+        await saveCustomConditionTags(next);
+        toast(`Removed tag "${rmTag}"`, "info");
+      } catch (err) {
+        toast(`Failed to remove tag: ${err.message}`, "error");
+      }
+      return;
+    }
     const btn = e.target.closest("[data-cond-tag]");
     if (!btn) return;
     const tag = btn.dataset.condTag;
@@ -5402,6 +6143,93 @@ function wireEvents() {
     else state.selectedConditions.add(tag);
     state.watchFormDirty = true;
     syncConditionChipsUI();
+    if (tag === "Others" && state.selectedConditions.has("Others")) {
+      $("wf-others-text")?.focus();
+    }
+  });
+  $("wf-condition-picker").addEventListener("dblclick", async (e) => {
+    if (!state.tagManageMode) return;
+    const btn = e.target.closest("[data-cond-tag]");
+    if (!btn) return;
+    const oldTag = btn.dataset.condTag;
+    const newTag = prompt(`Rename condition tag "${oldTag}" to:`, oldTag);
+    if (!newTag || !newTag.trim() || newTag.trim() === oldTag) return;
+    const cleanNew = newTag.trim();
+    const tags = getEffectiveConditionTags();
+    if (tags.some((t) => t.tag.toLowerCase() === cleanNew.toLowerCase() && t.tag !== oldTag)) {
+      return toast(`Tag "${cleanNew}" already exists.`, "info");
+    }
+    const next = tags.map((t) => (t.tag === oldTag ? { ...t, tag: cleanNew } : t));
+    if (state.selectedConditions.has(oldTag)) {
+      state.selectedConditions.delete(oldTag);
+      state.selectedConditions.add(cleanNew);
+    }
+    try {
+      await saveCustomConditionTags(next);
+      toast(`Renamed tag to "${cleanNew}"`, "success");
+    } catch (err) {
+      toast(`Rename failed: ${err.message}`, "error");
+    }
+  });
+  $("btn-toggle-manage-tags")?.addEventListener("click", () => {
+    state.tagManageMode = !state.tagManageMode;
+    $("wf-tag-manager")?.classList.toggle("hidden", !state.tagManageMode);
+    $("btn-toggle-manage-tags")?.classList.toggle("is-active", state.tagManageMode);
+    rebuildConditionPickers();
+  });
+  const addCustomConditionTag = async () => {
+    const tag = ($("wf-new-tag-name")?.value || "").trim();
+    const color = $("wf-new-tag-color")?.value || "blue";
+    if (!tag) {
+      $("wf-new-tag-name")?.focus();
+      return toast("Enter a tag name first.", "info");
+    }
+    const tags = getEffectiveConditionTags();
+    if (tags.some((t) => t.tag.toLowerCase() === tag.toLowerCase())) {
+      return toast(`Tag "${tag}" already exists.`, "info");
+    }
+    const next = [...tags, { tag, color }];
+    state.selectedConditions.add(tag);
+    state.watchFormDirty = true;
+    try {
+      await saveCustomConditionTags(next);
+      if ($("wf-new-tag-name")) $("wf-new-tag-name").value = "";
+      toast(`Added condition tag "${tag}"!`, "success");
+    } catch (err) {
+      toast(`Failed to add tag: ${err.message}`, "error");
+    }
+  };
+  $("btn-wf-add-tag")?.addEventListener("click", addCustomConditionTag);
+  $("wf-new-tag-name")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      addCustomConditionTag();
+    }
+  });
+  $("btn-wf-reset-tags")?.addEventListener("click", async () => {
+    if (!confirm("Reset condition tags back to the built-in default list?")) return;
+    try {
+      await saveCustomConditionTags(null);
+      toast("Condition tags restored to defaults.", "info");
+    } catch (err) {
+      toast(`Reset failed: ${err.message}`, "error");
+    }
+  });
+  const applyWatchModalOthers = () => {
+    const txt = ($("wf-others-text")?.value || "").trim();
+    if (!txt) return;
+    state.selectedConditions.delete("Others");
+    state.selectedConditions.add(`Others: ${txt}`);
+    if ($("wf-others-text")) $("wf-others-text").value = "";
+    state.watchFormDirty = true;
+    syncConditionChipsUI();
+  };
+  $("btn-wf-apply-others")?.addEventListener("click", applyWatchModalOthers);
+  $("wf-others-text")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyWatchModalOthers();
+    }
   });
   $("btn-clear-chips").addEventListener("click", () => {
     state.selectedConditions.clear();
@@ -5821,7 +6649,8 @@ function wireEvents() {
     const newSettings = {
       cloudinaryCloudName: $("set-cloud-name").value.trim(),
       cloudinaryUploadPreset: $("set-upload-preset").value.trim(),
-      cloudinaryFolder: $("set-cloud-folder").value.trim() || "watch-list"
+      cloudinaryFolder: $("set-cloud-folder").value.trim() || "watch-list",
+      autoDeleteCloudinaryPhotos: $("set-auto-delete-cloud") ? Boolean($("set-auto-delete-cloud").checked) : true
     };
     try {
       const before = cloneDoc(state.settings);
@@ -5837,9 +6666,40 @@ function wireEvents() {
     }
   });
 
+  $("set-auto-delete-cloud")?.addEventListener("change", async (e) => {
+    const enabled = Boolean(e.target.checked);
+    try {
+      const before = cloneDoc(state.settings);
+      const after = { ...cloneDoc(state.settings), autoDeleteCloudinaryPhotos: enabled };
+      await commitTrackedChange({
+        actionType: "Settings",
+        summary: `${enabled ? "Enabled" : "Disabled"} auto-delete Cloudinary photos on watch delete`,
+        settingsChange: { before, after }
+      });
+      toast(
+        enabled
+          ? "Auto-delete unshared Cloudinary photos enabled."
+          : "Auto-delete Cloudinary photos paused (watch deletes keep cloud files).",
+        "info"
+      );
+    } catch (err) {
+      toast(`Save failed: ${err.message}`, "error");
+    }
+  });
+
   $("cloudinary-usage-box").addEventListener("click", (e) => {
     if (e.target.closest("#btn-refresh-cloud-usage")) {
       refreshLiveCloudinaryUsage({ silent: false });
+    }
+  });
+
+  $("btn-scan-cloud-cleanup")?.addEventListener("click", handleScanCloudinaryCleanup);
+  $("cloud-cleanup-box")?.addEventListener("click", (e) => {
+    if (e.target.closest("#btn-run-cloud-cleanup")) {
+      handleRunCloudinaryCleanup();
+    } else if (e.target.closest("#btn-close-cloud-cleanup")) {
+      state.cloudCleanupScan = null;
+      renderCloudinaryCleanupBox();
     }
   });
 
@@ -5893,6 +6753,25 @@ function wireEvents() {
     downloadFullBackup("watch-list-backup");
     toast("Exported full v2 backup (.json)!", "success");
   });
+
+  // Floating 1-click Back-to-Top button (tracks both window scroll & inner table scroll box)
+  const backToTopBtn = $("btn-back-to-top");
+  const tblScrollEl = document.querySelector("#wl-table-shell .table-scroll");
+  const updateBackToTopVisibility = () => {
+    if (!backToTopBtn) return;
+    const winScrolled = window.scrollY > 260;
+    const tblScrolled = Boolean(tblScrollEl && tblScrollEl.scrollTop > 220);
+    backToTopBtn.classList.toggle("hidden", !(winScrolled || tblScrolled));
+  };
+  window.addEventListener("scroll", updateBackToTopVisibility, { passive: true });
+  tblScrollEl?.addEventListener("scroll", updateBackToTopVisibility, { passive: true });
+  backToTopBtn?.addEventListener("click", () => {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    if (tblScrollEl && tblScrollEl.scrollTop > 0) {
+      tblScrollEl.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  });
+  updateBackToTopVisibility();
 }
 
 // ==================== BOOT ====================

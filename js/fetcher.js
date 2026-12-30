@@ -311,6 +311,71 @@ export async function fetchLiveCloudinaryUsage(fetcherUrl) {
   }
 }
 
+export async function fetchCloudinaryResources(fetcherUrl, folder = "") {
+  const base = String(fetcherUrl || "").trim();
+  if (!base) throw new Error("Set up Option 6B Apps Script URL in Section 6 first.");
+
+  const all = [];
+  let cursor = "";
+  let guard = 0;
+  while (guard < 25) {
+    guard += 1;
+    const sep = base.includes("?") ? "&" : "?";
+    const endpoint =
+      `${base}${sep}action=cloudinary_list` +
+      (folder ? `&folder=${encodeURIComponent(folder)}` : "") +
+      (cursor ? `&cursor=${encodeURIComponent(cursor)}` : "");
+    const res = await fetch(endpoint);
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      throw new Error("Apps Script did not return valid JSON — redeploy the latest Section 6 Fetcher Script.");
+    }
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `Cloudinary list failed (${res.status}). Make sure Section 6 Apps Script is updated to v2.8.0.`);
+    }
+    const items = Array.isArray(data.resources) ? data.resources : [];
+    all.push(...items);
+    cursor = String(data.next_cursor || "").trim();
+    if (!cursor) break;
+  }
+  return all;
+}
+
+export async function deleteCloudinaryPublicIds(fetcherUrl, publicIds = []) {
+  const base = String(fetcherUrl || "").trim();
+  if (!base) throw new Error("Set up Option 6B Apps Script URL in Section 6 first.");
+  const unique = [...new Set((publicIds || []).map((id) => String(id || "").trim()).filter(Boolean))];
+  if (!unique.length) return { deletedCount: 0, errors: [] };
+
+  let deletedCount = 0;
+  const errors = [];
+  // Chunk to 20 public_ids per GET request so URL stays compact & CORS-safe on Apps Script
+  const CHUNK = 20;
+  for (let i = 0; i < unique.length; i += CHUNK) {
+    const batch = unique.slice(i, i + CHUNK);
+    const sep = base.includes("?") ? "&" : "?";
+    const endpoint = `${base}${sep}action=cloudinary_delete&ids=${encodeURIComponent(batch.join(","))}`;
+    const res = await fetch(endpoint);
+    const text = await res.text();
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      errors.push("Apps Script returned non-JSON — redeploy the latest Section 6 script.");
+      continue;
+    }
+    if (!res.ok || data.ok === false) {
+      errors.push(data.error || `Delete batch HTTP ${res.status}`);
+    } else {
+      deletedCount += Number(data.deletedCount || 0);
+    }
+  }
+  return { deletedCount, errors };
+}
+
 export function buildBookmarkletHref() {
   const code = `(function(){var h=location.href,t=document.body.innerText||"";var mId=h.match(/[?&]aID=([a-z]?\\d{8,12})/i)||h.match(/\\/auction\\/([a-z]?\\d{8,12})/i)||t.match(/拍賣編號\\s*[:：]\\s*([a-z]?\\d{8,12})/i);var orderId=mId?mId[1]:"";var h1=document.querySelector("h1,[class*='title'],[class*='Title']");var title=((h1&&h1.textContent)||document.title||"").replace(/\\s+/g," ").trim();var dM=t.match(/結束時間\\s*[:：]\\s*(\\d{4})\\s*年\\s*(\\d{1,2})\\s*月\\s*(\\d{1,2})\\s*日/)||t.match(/終了(?:日時|時間)?\\s*[:：]?\\s*(\\d{4})\\s*[年\\/-]\\s*(\\d{1,2})\\s*[月\\/-]\\s*(\\d{1,2})/);var purchaseDate=dM?dM[1]+"-"+String(dM[2]).padStart(2,"0")+"-"+String(dM[3]).padStart(2,"0"):"";var seen={},photos=[];function add(u){if(!u||!/^https?:\\/\\//i.test(u)||/na_170x170|logo|icon|banner|spacer/i.test(u))return;var up=u.match(/auc-pctr\\.c\\.yimg\\.jp\\/i\\/(auctions\\.c\\.yimg\\.jp\\/[^"'\\s?]+)/i);var f=up?"https://"+up[1]:u.split("?")[0];if(!/i-img|auctions\\.c\\.yimg\\.jp/i.test(f))return;if(!seen[f]){seen[f]=1;photos.push(f);}}Array.prototype.forEach.call(document.querySelectorAll("img"),function(im){add(im.currentSrc||im.src||im.getAttribute("data-src")||"");});var html=document.documentElement.innerHTML;var re=/https?:\\/\\/auctions\\.c\\.yimg\\.jp\\/images\\.auctions\\.yahoo\\.co\\.jp\\/[^"'\\s<>\\\\?]+/gi,rm;while((rm=re.exec(html))!==null){add(rm[0]);}var payload=JSON.stringify({__watchListClip:true,orderId:orderId,title:title,purchaseDate:purchaseDate,photos:photos});function done(){alert("Copied "+photos.length+" photo(s)"+(purchaseDate?" · Date "+purchaseDate:"")+(orderId?" · "+orderId:"")+"!\\nNow press Ctrl+V in Watch List (Bulk Import, Watch Modal, or Gallery Lightbox).");}if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(payload).then(done).catch(function(){prompt("Copy this JSON and paste into Watch List:",payload);});}else{prompt("Copy this JSON and paste into Watch List:",payload);}})();`;
   return `javascript:${code}`;
@@ -318,12 +383,14 @@ export function buildBookmarkletHref() {
 
 export const APPS_SCRIPT_FETCHER_CODE = `// Paste into script.google.com -> New project -> Deploy -> Web app
 // Execute as: Me | Who has access: Anyone
-// Optional (for Live Cloudinary Usage):
+// Optional (for Live Cloudinary Usage + Auto-Delete + Orphan/Duplicate Cleanup):
 // Project Settings -> Script Properties -> add:
 //   CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
 function doGet(e) {
   var action = String((e && e.parameter && e.parameter.action) || '').trim();
   if (action === 'cloudinary_usage') return handleCloudinaryUsage();
+  if (action === 'cloudinary_list') return handleCloudinaryList(e);
+  if (action === 'cloudinary_delete') return handleCloudinaryDelete(e);
 
   var aID = String((e && e.parameter && e.parameter.aID) || '').trim();
   var customUrl = String((e && e.parameter && e.parameter.url) || '').trim();
@@ -361,12 +428,21 @@ function doGet(e) {
   return jsonOut(result);
 }
 
-function handleCloudinaryUsage() {
+function getCloudinaryAuth() {
   var props = PropertiesService.getScriptProperties();
   var cloud = String(props.getProperty('CLOUDINARY_CLOUD_NAME') || '').trim();
   var apiKey = String(props.getProperty('CLOUDINARY_API_KEY') || '').trim();
   var apiSecret = String(props.getProperty('CLOUDINARY_API_SECRET') || '').trim();
-  if (!cloud || !apiKey || !apiSecret) {
+  if (!cloud || !apiKey || !apiSecret) return null;
+  return {
+    cloud: cloud,
+    headers: { Authorization: 'Basic ' + Utilities.base64Encode(apiKey + ':' + apiSecret) }
+  };
+}
+
+function handleCloudinaryUsage() {
+  var auth = getCloudinaryAuth();
+  if (!auth) {
     return jsonOut({
       ok: false,
       configured: false,
@@ -374,9 +450,9 @@ function handleCloudinaryUsage() {
     });
   }
   try {
-    var res = UrlFetchApp.fetch('https://api.cloudinary.com/v1_1/' + encodeURIComponent(cloud) + '/usage', {
+    var res = UrlFetchApp.fetch('https://api.cloudinary.com/v1_1/' + encodeURIComponent(auth.cloud) + '/usage', {
       muteHttpExceptions: true,
-      headers: { Authorization: 'Basic ' + Utilities.base64Encode(apiKey + ':' + apiSecret) }
+      headers: auth.headers
     });
     var code = res.getResponseCode();
     var text = res.getContentText('UTF-8');
@@ -409,6 +485,61 @@ function handleCloudinaryUsage() {
       resources: Number(d.resources || 0),
       derivedResources: Number(d.derived_resources || 0)
     });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+function handleCloudinaryList(e) {
+  var auth = getCloudinaryAuth();
+  if (!auth) return jsonOut({ ok: false, error: 'Cloudinary Script Properties not configured.' });
+  var folder = String((e && e.parameter && e.parameter.folder) || '').trim();
+  var cursor = String((e && e.parameter && e.parameter.cursor) || '').trim();
+  var url = 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(auth.cloud) + '/resources/image/upload?max_results=500';
+  if (folder) url += '&prefix=' + encodeURIComponent(folder.replace(/\\/+$/, '') + '/');
+  if (cursor) url += '&next_cursor=' + encodeURIComponent(cursor);
+  try {
+    var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, headers: auth.headers });
+    var code = res.getResponseCode();
+    var text = res.getContentText('UTF-8');
+    if (code !== 200) return jsonOut({ ok: false, error: 'Cloudinary List HTTP ' + code + ': ' + text.slice(0, 180) });
+    var d = JSON.parse(text);
+    var resources = (d.resources || []).map(function(r) {
+      return {
+        public_id: r.public_id || '',
+        secure_url: r.secure_url || '',
+        bytes: Number(r.bytes || 0),
+        format: r.format || '',
+        etag: r.etag || '',
+        width: Number(r.width || 0),
+        height: Number(r.height || 0),
+        created_at: r.created_at || ''
+      };
+    });
+    return jsonOut({ ok: true, resources: resources, next_cursor: d.next_cursor || '' });
+  } catch (err) {
+    return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+function handleCloudinaryDelete(e) {
+  var auth = getCloudinaryAuth();
+  if (!auth) return jsonOut({ ok: false, error: 'Cloudinary Script Properties not configured.' });
+  var raw = String((e && e.parameter && e.parameter.ids) || '').trim();
+  var ids = raw ? raw.split(',').map(function(s) { return s.trim(); }).filter(Boolean) : [];
+  if (!ids.length) return jsonOut({ ok: true, deletedCount: 0, deleted: {} });
+  var qs = ids.map(function(id) { return 'public_ids[]=' + encodeURIComponent(id); }).join('&');
+  var url = 'https://api.cloudinary.com/v1_1/' + encodeURIComponent(auth.cloud) + '/resources/image/upload?' + qs;
+  try {
+    var res = UrlFetchApp.fetch(url, { method: 'delete', muteHttpExceptions: true, headers: auth.headers });
+    var code = res.getResponseCode();
+    var text = res.getContentText('UTF-8');
+    if (code !== 200) return jsonOut({ ok: false, error: 'Cloudinary Delete HTTP ' + code + ': ' + text.slice(0, 180) });
+    var d = JSON.parse(text);
+    var deleted = d.deleted || {};
+    var cnt = 0;
+    for (var k in deleted) { if (deleted[k] === 'deleted') cnt++; }
+    return jsonOut({ ok: true, deletedCount: cnt, deleted: deleted });
   } catch (err) {
     return jsonOut({ ok: false, error: String(err && err.message ? err.message : err) });
   }

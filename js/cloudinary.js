@@ -375,3 +375,67 @@ export function getPhotoUrl(url, variant = "thumb") {
   }
   return url;
 }
+
+// Extract Cloudinary public_id (e.g. "watch-list/abc123") from any Cloudinary delivery URL
+export function extractCloudinaryPublicId(url) {
+  const s = String(url || "").trim();
+  if (!/res\.cloudinary\.com/i.test(s) || !s.includes("/image/upload/")) return "";
+  try {
+    const afterUpload = s.split("/image/upload/")[1].split(/[?#]/)[0];
+    const parts = afterUpload.split("/").filter(Boolean);
+    // Skip transformation segments (e.g. c_limit,w_260 or f_auto) and version segment (v12345678)
+    let startIdx = 0;
+    while (startIdx < parts.length) {
+      const seg = parts[startIdx];
+      if (/^v\d+$/.test(seg)) {
+        startIdx += 1;
+        break;
+      }
+      if (seg.includes(",") || /^(?:c|w|h|f|q|g|e|dpr|ar|b|r)_/i.test(seg)) {
+        startIdx += 1;
+        continue;
+      }
+      break;
+    }
+    const pathParts = parts.slice(startIdx);
+    if (!pathParts.length) return "";
+    const joined = decodeURIComponent(pathParts.join("/"));
+    return joined.replace(/\.[a-z0-9]{2,5}$/i, "");
+  } catch {
+    return "";
+  }
+}
+
+// Return only Cloudinary public_ids used by deletingWatches that are NOT referenced by any remaining watch or part
+export function findUnsharedCloudinaryPublicIds(deletingWatches = [], allWatches = [], allParts = []) {
+  const deletingIds = new Set(deletingWatches.map((w) => w.id));
+  const stillReferenced = new Set();
+
+  for (const w of allWatches) {
+    if (deletingIds.has(w.id)) continue;
+    for (const u of getWatchPhotos(w)) {
+      const pid = extractCloudinaryPublicId(u);
+      if (pid) stillReferenced.add(pid);
+    }
+  }
+  for (const p of allParts) {
+    const pid = extractCloudinaryPublicId(p?.photoUrl || "");
+    if (pid) stillReferenced.add(pid);
+  }
+
+  const candidateIds = new Set();
+  for (const w of deletingWatches) {
+    for (const u of getWatchPhotos(w)) {
+      const pid = extractCloudinaryPublicId(u);
+      if (pid) candidateIds.add(pid);
+    }
+  }
+
+  const publicIds = [];
+  let sharedCount = 0;
+  for (const pid of candidateIds) {
+    if (stillReferenced.has(pid)) sharedCount += 1;
+    else publicIds.push(pid);
+  }
+  return { publicIds, sharedCount, totalCandidates: candidateIds.size };
+}

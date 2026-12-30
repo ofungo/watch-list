@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Noto+Sans+TC:wght@400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./css/styles.css" />
 </head>
 <body>
@@ -30,7 +30,7 @@
       <div id="auth-error" class="auth-error hidden"></div>
       <div class="auth-meta">
         Protected by Cloud Firestore Security Rules · Authorized owner only
-        <div style="margin-top:8px;"><span id="auth-version-badge" class="version-badge mono">v2.7.3</span></div>
+        <div style="margin-top:8px;"><span id="auth-version-badge" class="version-badge mono">v2.8.0</span></div>
       </div>
     </div>
   </section>
@@ -44,7 +44,7 @@
             <img src="./assets/gshock-icon.png?v=3" alt="G-Shock Watch List" />
           </div>
           <span>Watch List</span>
-          <span id="app-version-badge" class="version-badge mono" title="Watch List v2.7.3 · Built 2026-12-30">v2.7.3</span>
+          <span id="app-version-badge" class="version-badge mono" title="Watch List v2.8.0 · Built 2026-12-30">v2.8.0</span>
         </div>
 
         <nav class="nav-tabs" aria-label="Primary navigation">
@@ -388,16 +388,24 @@
 
             <!-- Photo Sync & Cleanup Tools -->
             <div class="section-box" style="margin-top:12px;">
-              <div style="font-weight:700; font-size:12px; margin-bottom:6px;">Photo Sync &amp; Batch Cleanup</div>
+              <div style="font-weight:700; font-size:12px; margin-bottom:6px;">Photo Sync, Auto-Delete &amp; Cloudinary Cleanup</div>
               <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:8px;">
                 <button id="btn-sync-ext-photos" class="btn btn-blue btn-xs" type="button">☁ Sync External Photos to Cloudinary</button>
-                <button id="btn-clean-dup-models" class="btn btn-xs" type="button">🧹 Clear Duplicated Auction IDs in Blank Models</button>
+                <button id="btn-scan-cloud-cleanup" class="btn btn-accent btn-xs" type="button" title="Scan Cloudinary for unused orphaned photos &amp; identical duplicates (requires v2.8.0 Apps Script)">🔍 Scan Unused &amp; Duplicate Photos</button>
+                <button id="btn-clean-dup-models" class="btn btn-xs" type="button">🧹 Clear Duplicated Auction IDs</button>
               </div>
-              <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ink-secondary); cursor:pointer;">
-                <input id="chk-sync-github-photos" type="checkbox" />
-                <span>Also migrate 594 GitHub <code>photos/</code> WebPs to Cloudinary (optional — kept on GitHub Pages by default)</span>
-              </label>
+              <div style="display:flex; flex-direction:column; gap:6px;">
+                <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ink); cursor:pointer;">
+                  <input id="set-auto-delete-cloud" type="checkbox" checked />
+                  <span><strong>Auto-delete unshared Cloudinary photos when deleting watches</strong> (skips photos shared by other split-lot watches)</span>
+                </label>
+                <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--ink-secondary); cursor:pointer;">
+                  <input id="chk-sync-github-photos" type="checkbox" />
+                  <span>Also migrate 594 GitHub <code>photos/</code> WebPs to Cloudinary (optional — kept on GitHub Pages by default)</span>
+                </label>
+              </div>
               <div id="photo-sync-status" style="margin-top:6px; font-size:12px; font-weight:600; color:var(--brand-blue);"></div>
+              <div id="cloud-cleanup-box" class="cloud-cleanup-box hidden"></div>
             </div>
 
             <hr style="border:none; border-top:1px solid var(--border); margin:18px 0;" />
@@ -789,251 +797,343 @@
 
   <!-- ==================== MODAL: ADD / EDIT WATCH ==================== -->
   <div id="watch-modal" class="modal-backdrop hidden">
-    <div class="modal-panel">
+    <div class="modal-panel modal-lg">
       <div class="modal-header">
-        <h2 id="watch-modal-title">Add Watch</h2>
+        <div style="display:flex; flex-direction:column; gap:2px; min-width:0;">
+          <h2 id="watch-modal-title">Add Watch</h2>
+          <div id="wf-header-meta" class="wf-header-meta mono">Total Cost: $0.00</div>
+        </div>
         <button class="btn btn-ghost btn-sm" data-close-modal="watch-modal" type="button">✕</button>
       </div>
+
+      <!-- Clean 3-Tab Navigation inside Edit Watch -->
+      <div id="wf-modal-tabs" class="wf-tabs-bar" role="tablist">
+        <button type="button" class="wf-tab-btn active" data-wf-tab="core" role="tab" aria-selected="true">1. Core &amp; Custom Mod</button>
+        <button type="button" class="wf-tab-btn" data-wf-tab="cond" role="tab" aria-selected="false">2. Grade &amp; Condition</button>
+        <button type="button" class="wf-tab-btn" data-wf-tab="cost" role="tab" aria-selected="false">3. Pricing &amp; Sales</button>
+      </div>
+
       <form id="watch-form" class="modal-body">
         <input type="hidden" id="wf-id" />
 
-        <!-- Smart OCR & Order Paste Box -->
-        <div class="ocr-box">
-          <div class="section-box-title" style="margin-bottom:8px;">
-            <span>⚡ Quick Auto-Fill (Single Watch Screenshot OCR or Order Paste)</span>
-            <span id="ocr-status" style="font-weight:600; text-transform:none;"></span>
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            <label class="btn btn-accent btn-sm" style="cursor:pointer;">
-              📷 Scan Order Screenshot (OCR)
-              <input id="wf-ocr-file" type="file" accept="image/*" class="hidden" />
-            </label>
-            <button id="btn-toggle-paste-box" class="btn btn-sm" type="button">📋 Paste Order Text</button>
-          </div>
-          <div id="wf-paste-wrap" class="hidden" style="margin-top:8px;">
-            <textarea id="wf-paste-text" rows="3" placeholder="Paste Funbid / Buyee / Mercari / Carousell order summary or URL here..."></textarea>
-            <button id="btn-parse-paste" class="btn btn-primary btn-xs" type="button" style="margin-top:6px;">Parse &amp; Fill Form</button>
-          </div>
-        </div>
-
-        <!-- Photo Upload (Single or Multi-Photo Gallery) -->
-        <div class="section-box">
-          <div class="section-box-title">Watch Photos (1..N Gallery · Cloudinary / Camera / Paste / URL)</div>
-          <div class="photo-upload-row">
-            <div class="photo-preview-box">
-              <img id="wf-photo-preview" alt="Preview" class="hidden" />
-              <span id="wf-photo-placeholder" style="font-size:11px; color:var(--ink-muted);">No Photo</span>
-            </div>
-            <div style="flex:1; display:flex; flex-direction:column; gap:7px;">
-              <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-                <label class="btn btn-sm" style="cursor:pointer;">
-                  Upload / Take Photo(s)
-                  <input id="wf-photo-file" type="file" accept="image/*" multiple class="hidden" />
+        <!-- ==================== TAB 1: CORE & CUSTOM MOD ==================== -->
+        <div id="wf-tab-core" class="wf-tab-pane">
+          <!-- Collapsible Quick Auto-Fill (kept tidy when editing) -->
+          <details id="wf-ocr-details" class="wf-collapsible">
+            <summary>
+              <span>⚡ Quick Auto-Fill (Scan Screenshot OCR or Paste Order Text)</span>
+              <span id="ocr-status" style="font-weight:600; color:var(--brand-blue);"></span>
+            </summary>
+            <div class="wf-collapsible-body">
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <label class="btn btn-accent btn-xs" style="cursor:pointer;">
+                  📷 Scan Order Screenshot (OCR)
+                  <input id="wf-ocr-file" type="file" accept="image/*" class="hidden" />
                 </label>
-                <button id="btn-wf-fetch-meta" class="btn btn-xs" type="button" title="Fetch Purchase Date &amp; Model No. only (0 Cloudinary photo uploads)">📅 Date &amp; Model</button>
-                <button id="btn-wf-fetch-link" class="btn btn-blue btn-xs" type="button" title="Fetch Date, Model &amp; all seller photos from listing URL">📷 Fetch All from Link</button>
-                <button id="btn-wf-paste-photos" class="btn btn-xs" type="button" title="Paste photos or Option 6A Bookmarklet JSON">📋 Paste Photos</button>
-                <span id="wf-upload-status" style="font-size:12px; color:var(--ink-secondary);"></span>
+                <button id="btn-toggle-paste-box" class="btn btn-xs" type="button">📋 Paste Order Text</button>
               </div>
-              <input id="wf-photo-url" type="text" placeholder="Or paste image URL (https://... or ./photos/...) — press Enter to add to gallery" />
-            </div>
-          </div>
-          <div id="wf-photos-strip" class="wf-photos-strip"></div>
-        </div>
-
-        <!-- Identity & Source -->
-        <div class="form-grid-3">
-          <div class="field">
-            <label for="wf-batch">Batch / Shipment ID #</label>
-            <input id="wf-batch" type="text" placeholder="e.g. 89" list="datalist-batches" />
-          </div>
-          <div class="field">
-            <label for="wf-model">Model Number (optional)</label>
-            <input id="wf-model" type="text" placeholder="e.g. DW-6300-1A" list="datalist-models" />
-          </div>
-          <div class="field">
-            <label for="wf-order-id">Order / Auction ID</label>
-            <input id="wf-order-id" type="text" placeholder="e.g. b1241124919 / HK406994" />
-          </div>
-          <div class="field">
-            <label for="wf-grade">Item Grade</label>
-            <select id="wf-grade">
-              <option value="Pre-Owned">Pre-Owned</option>
-              <option value="Brand New">Brand New</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="wf-date">Purchase Date</label>
-            <input id="wf-date" type="date" />
-          </div>
-          <div class="field">
-            <label for="wf-status">Lifecycle Status</label>
-            <select id="wf-status"></select>
-          </div>
-          <div class="field">
-            <label for="wf-proxy">Proxy / Platform</label>
-            <select id="wf-proxy"></select>
-          </div>
-          <div class="field span-2">
-            <label for="wf-proxy-url">Order / Listing URL (clickable link)</label>
-            <input id="wf-proxy-url" type="url" placeholder="https://funbid.com.hk/... or https://buyee.jp/..." />
-          </div>
-        </div>
-
-        <!-- Condition Chips -->
-        <div class="section-box">
-          <div class="section-box-title">
-            <span>Condition Tags (Tap to Toggle)</span>
-            <button id="btn-clear-chips" class="btn btn-ghost btn-xs" type="button">Clear</button>
-          </div>
-          <div id="wf-condition-picker" class="chips-wrap"></div>
-        </div>
-
-        <!-- Location, Mods, Custom Colorway & Cell/Label Notes -->
-        <div class="form-grid">
-          <div class="field">
-            <label for="wf-location">Storage Location (e.g. Cabinet, Box A)</label>
-            <input id="wf-location" type="text" placeholder="e.g. Cabinet" />
-          </div>
-          <div class="field">
-            <label for="wf-mod-note">Custom Mod / Parts Note</label>
-            <input id="wf-mod-note" type="text" placeholder="e.g. Custom Black Bezel, w/ DW-8201GF-8 B&B" />
-          </div>
-          <div class="field span-2">
-            <label>Custom Bezel / Band Colorway (Column C Color Tag)</label>
-            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-              <div id="wf-color-picker" class="color-swatch-grid"></div>
-              <input id="wf-custom-color" type="color" value="#ffffff" title="Pick any custom hex color" style="width:36px; height:28px; padding:2px; cursor:pointer;" />
-            </div>
-          </div>
-          <div class="field span-2">
-            <label for="wf-listing-title">Fetched Listing Title (Yahoo / Funbid — hover reference only, not printed on A4 labels)</label>
-            <input id="wf-listing-title" type="text" placeholder="Auto-fetched auction title (optional — clear to hide from hover card)" />
-          </div>
-          <div class="field span-2">
-            <label for="wf-label-notes">Cell Notes / Print Label Remarks (1 bullet per line — appears on Hover Card &amp; A4 Label)</label>
-            <textarea id="wf-label-notes" rows="3" placeholder="- w/ Tin Can Only&#10;- B&amp;B turned yellow&#10;- Used Condition"></textarea>
-          </div>
-        </div>
-
-        <!-- Cost Breakdown Calculator (Actual Paid HK$ / Foreign Price = Auto Ex.Rate) -->
-        <div class="section-box">
-          <div class="section-box-title">
-            <span>Cost Calculator (Enter Paid HK$ + Foreign Price → Auto Ex.Rate)</span>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button id="btn-apply-tax10" class="btn btn-xs" type="button">+10% JP Tax</button>
-              <button id="btn-lot-split-toggle" class="btn btn-xs" type="button">Multi-Watch Package / Lot</button>
-            </div>
-          </div>
-
-          <div id="lot-split-helper" class="hidden" style="margin-bottom:10px; padding:10px; background:var(--surface); border:1px solid var(--border); border-radius:6px;">
-            <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Multi-Watch Package / Lot Helper:</div>
-            <div class="form-grid-3">
-              <div class="field">
-                <label for="wf-lot-count">Watches in Order</label>
-                <input id="wf-lot-count" type="number" min="1" max="30" value="1" />
-              </div>
-              <div class="field span-2">
-                <label for="wf-lot-mode">Cost Handling Mode</label>
-                <select id="wf-lot-mode">
-                  <option value="package">Lump-Sum Package (1 merged price for all N watches — like Rows 239–241)</option>
-                  <option value="split">Split Cost Equally across all N watches</option>
-                </select>
-              </div>
-              <div class="field span-3">
-                <label for="wf-lot-models">Other Model Numbers in this Package/Lot (comma-separated)</label>
-                <input id="wf-lot-models" type="text" placeholder="e.g. BGW-100WC-7T, BGW-100-1" />
+              <div id="wf-paste-wrap" class="hidden" style="margin-top:8px;">
+                <textarea id="wf-paste-text" rows="3" placeholder="Paste Funbid / Buyee / Mercari / Carousell order summary or URL here..."></textarea>
+                <button id="btn-parse-paste" class="btn btn-primary btn-xs" type="button" style="margin-top:6px;">Parse &amp; Fill Form</button>
               </div>
             </div>
+          </details>
+
+          <!-- Compact Photo Gallery Row -->
+          <div class="section-box">
+            <div class="section-box-title">Watch Photos (1..N Gallery · Cloudinary / Camera / Paste / URL)</div>
+            <div class="photo-upload-row">
+              <div class="photo-preview-box">
+                <img id="wf-photo-preview" alt="Preview" class="hidden" />
+                <span id="wf-photo-placeholder" style="font-size:11px; color:var(--ink-muted);">No Photo</span>
+              </div>
+              <div style="flex:1; display:flex; flex-direction:column; gap:7px; min-width:0;">
+                <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                  <label class="btn btn-xs" style="cursor:pointer;">
+                    Upload / Take Photo(s)
+                    <input id="wf-photo-file" type="file" accept="image/*" multiple class="hidden" />
+                  </label>
+                  <button id="btn-wf-fetch-meta" class="btn btn-xs" type="button" title="Fetch Purchase Date &amp; Model No. only (0 Cloudinary photo uploads)">📅 Date &amp; Model</button>
+                  <button id="btn-wf-fetch-link" class="btn btn-blue btn-xs" type="button" title="Fetch Date, Model &amp; all seller photos from listing URL">📷 Fetch All</button>
+                  <button id="btn-wf-paste-photos" class="btn btn-xs" type="button" title="Paste photos or Option 6A Bookmarklet JSON">📋 Paste</button>
+                  <span id="wf-upload-status" style="font-size:11.5px; color:var(--ink-secondary);"></span>
+                </div>
+                <input id="wf-photo-url" type="text" placeholder="Or paste image URL (https://... or ./photos/...) — press Enter to add" />
+              </div>
+            </div>
+            <div id="wf-photos-strip" class="wf-photos-strip"></div>
           </div>
 
+          <!-- Core Identity Grid -->
           <div class="form-grid-4">
             <div class="field">
-              <label for="wf-foreign-price">Original Price (Foreign)</label>
-              <div class="input-with-curr">
-                <input id="wf-foreign-price" type="number" step="any" placeholder="e.g. 7500" />
-                <select id="wf-foreign-curr">
-                  <option value="JPY">¥</option>
-                  <option value="HKD">$</option>
-                  <option value="GBP">£</option>
-                  <option value="MYR">RM</option>
-                </select>
-              </div>
+              <label for="wf-batch">Batch ID #</label>
+              <input id="wf-batch" type="text" placeholder="e.g. 89" list="datalist-batches" />
             </div>
             <div class="field">
-              <label for="wf-unit-hkd">Actual Paid (HK$)</label>
-              <input id="wf-unit-hkd" type="number" step="0.01" placeholder="e.g. 395.30" />
+              <label for="wf-model">Model Number</label>
+              <input id="wf-model" type="text" placeholder="e.g. DW-6300-1A" list="datalist-models" />
             </div>
             <div class="field">
-              <label for="wf-fx">Ex. Rate (HK$ ÷ Foreign)</label>
-              <input id="wf-fx" type="number" step="0.00001" placeholder="Auto" />
+              <label for="wf-date">Purchase Date</label>
+              <input id="wf-date" type="date" />
             </div>
             <div class="field">
-              <label for="wf-qty">Qty</label>
-              <input id="wf-qty" type="number" min="1" value="1" />
+              <label for="wf-status">Lifecycle Status</label>
+              <select id="wf-status"></select>
             </div>
             <div class="field">
-              <label for="wf-fee">Service Fee</label>
-              <div class="input-with-curr">
-                <input id="wf-fee" type="number" step="0.01" placeholder="15.60" />
-                <select id="wf-fee-curr">
-                  <option value="HKD">$</option>
-                  <option value="JPY">¥</option>
-                </select>
-              </div>
+              <label for="wf-order-id">Order / Auction ID</label>
+              <input id="wf-order-id" type="text" placeholder="e.g. w1247814832" />
             </div>
             <div class="field">
-              <label for="wf-tax">Tax</label>
-              <div class="input-with-curr">
-                <input id="wf-tax" type="number" step="0.01" placeholder="0" />
-                <select id="wf-tax-curr">
-                  <option value="HKD">$</option>
-                  <option value="JPY">¥</option>
-                </select>
-              </div>
+              <label for="wf-proxy">Proxy / Platform</label>
+              <select id="wf-proxy"></select>
             </div>
-            <div class="field">
-              <label for="wf-local-ship">Local Shipping</label>
-              <div class="input-with-curr">
-                <input id="wf-local-ship" type="number" step="0.01" placeholder="0" />
-                <select id="wf-local-curr">
-                  <option value="HKD">$</option>
-                  <option value="JPY">¥</option>
-                </select>
-              </div>
-            </div>
-            <div class="field">
-              <label for="wf-intl-ship">Intl Shipping (HK$)</label>
-              <input id="wf-intl-ship" type="number" step="0.01" placeholder="0" />
-            </div>
-            <div class="field">
-              <label for="wf-discount">Discount (subtracted)</label>
-              <div class="input-with-curr">
-                <input id="wf-discount" type="number" step="0.01" placeholder="0" />
-                <select id="wf-discount-curr">
-                  <option value="HKD">$</option>
-                  <option value="JPY">¥</option>
-                </select>
-              </div>
-            </div>
-            <div class="field">
-              <label for="wf-sales-price">Sales Price (HK$)</label>
-              <input id="wf-sales-price" type="number" step="0.01" placeholder="If sold" />
-            </div>
-            <div class="field">
-              <label for="wf-sold-date">Sold Date</label>
-              <input id="wf-sold-date" type="date" />
-            </div>
-            <div class="field">
-              <label for="wf-sales-channel">Sales Channel</label>
-              <select id="wf-sales-channel"></select>
+            <div class="field span-2">
+              <label for="wf-proxy-url">Listing URL (clickable link)</label>
+              <input id="wf-proxy-url" type="url" placeholder="https://www.letao.com.hk/... or https://buyee.jp/..." />
             </div>
           </div>
 
-          <div class="cost-summary-bar" style="margin-top:12px;">
-            <span>Total Cost: <strong id="wf-calc-total">$0.00</strong></span>
-            <span id="wf-calc-fx" style="font-size:12px; color:#cbd5e1;"></span>
-            <span id="wf-calc-profit"></span>
+          <!-- NEW Selection-First Custom Bezel / Band Builder -->
+          <div class="section-box mod-builder-box">
+            <div class="section-box-title" style="margin-bottom:8px;">
+              <span>🎨 Custom Bezel / Band Colorway</span>
+              <span id="wf-mod-preview-pill" class="mod-preview-pill">
+                <span id="wf-mod-preview-dot" class="color-dot hidden"></span>
+                <span id="wf-mod-preview-text">No Custom Mod</span>
+              </span>
+            </div>
+
+            <div class="mod-builder-row">
+              <span class="mod-step-label">1. Part</span>
+              <div id="wf-part-group" class="segmented segmented-xs" role="group" aria-label="Custom part">
+                <button type="button" data-mod-part="" class="active">None</button>
+                <button type="button" data-mod-part="bezel">Bezel</button>
+                <button type="button" data-mod-part="band">Band</button>
+                <button type="button" data-mod-part="both">Bezel &amp; Band</button>
+              </div>
+              <label class="mod-transparent-toggle" title="Prefix color with T. (Transparent), e.g. Custom T.Blue Bezel">
+                <input id="wf-custom-transparent" type="checkbox" />
+                <span>Transparent (<code>T.</code>)</span>
+              </label>
+            </div>
+
+            <div class="mod-builder-row" style="align-items:flex-start;">
+              <span class="mod-step-label" style="padding-top:4px;">2. Color</span>
+              <div style="flex:1; display:flex; flex-direction:column; gap:7px; min-width:0;">
+                <div id="wf-color-picker" class="color-swatch-grid"></div>
+                <div class="mod-custom-color-bar">
+                  <input id="wf-custom-color" type="color" value="#3c78d8" title="Pick any custom hex color" />
+                  <input id="wf-new-color-name" type="text" placeholder="Color name (e.g. Jelly Blue, Smoke)" />
+                  <button id="btn-wf-save-color" class="btn btn-xs" type="button" title="Apply and save as a reusable color preset">+ Save Color</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="form-grid" style="margin-top:8px;">
+              <div class="field">
+                <label for="wf-mod-note">Extra Mod Note (Optional — auto-filled if blank)</label>
+                <input id="wf-mod-note" type="text" placeholder="Optional extra detail, e.g. Dyed / OEM / w/ DW-8201GF-8" />
+              </div>
+              <div class="field">
+                <label for="wf-location">Storage Location</label>
+                <input id="wf-location" type="text" placeholder="e.g. Cabinet, Box A" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Notes & Listing Title -->
+          <div class="form-grid">
+            <div class="field span-2">
+              <label for="wf-listing-title">Fetched Listing Title (Yahoo / Funbid — hover reference only, not printed on A4 labels)</label>
+              <input id="wf-listing-title" type="text" placeholder="Auto-fetched auction title (optional — clear to hide from hover card)" />
+            </div>
+            <div class="field span-2">
+              <label for="wf-label-notes">Cell Notes / Print Label Remarks (1 bullet per line — appears on Hover Card &amp; A4 Label)</label>
+              <textarea id="wf-label-notes" rows="3" placeholder="- w/ Tin Can Only&#10;- Used Condition"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== TAB 2: GRADE & CONDITION TAGS ==================== -->
+        <div id="wf-tab-cond" class="wf-tab-pane hidden">
+          <div class="form-grid">
+            <div class="field">
+              <label for="wf-grade">Item Grade</label>
+              <select id="wf-grade">
+                <option value="Pre-Owned">Pre-Owned</option>
+                <option value="Brand New">Brand New</option>
+              </select>
+            </div>
+            <div class="field" style="justify-content:flex-end;">
+              <div id="wf-cond-mod-hint" class="wf-cond-mod-hint">Select Custom Bezel/Band in Tab 1 to auto-strike replaced defects.</div>
+            </div>
+          </div>
+
+          <div class="section-box">
+            <div class="section-box-title">
+              <span>Condition Tags (Tap to Toggle)</span>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <button id="btn-toggle-manage-tags" class="btn btn-xs" type="button">⚙ Manage Tags</button>
+                <button id="btn-clear-chips" class="btn btn-ghost btn-xs" type="button">Clear Selected</button>
+              </div>
+            </div>
+
+            <div id="wf-condition-picker" class="chips-wrap"></div>
+
+            <!-- Others custom description box (visible when Others is toggled) -->
+            <div id="wf-others-wrap" class="wf-others-wrap hidden">
+              <label for="wf-others-text" style="font-size:11.5px; font-weight:700;">Custom "Others" Condition Description:</label>
+              <div style="display:flex; gap:6px; margin-top:4px;">
+                <input id="wf-others-text" type="text" placeholder="e.g. Missing 1 bezel screw, Button stiff..." />
+                <button id="btn-wf-apply-others" class="btn btn-primary btn-xs" type="button">Add</button>
+              </div>
+            </div>
+
+            <!-- Manage Custom Tags Panel -->
+            <div id="wf-tag-manager" class="wf-tag-manager hidden">
+              <div style="font-size:11.5px; font-weight:700; margin-bottom:6px;">Add / Remove Condition Tags (Synced across all watches)</div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+                <input id="wf-new-tag-name" type="text" placeholder="New tag name (e.g. Sticky Resin, Keeper Only)" style="flex:1; min-width:160px;" />
+                <select id="wf-new-tag-color" style="width:auto;">
+                  <option value="amber">Bezel / Band (Amber)</option>
+                  <option value="green">Completeness (Green)</option>
+                  <option value="blue">Wear Grade (Blue)</option>
+                  <option value="red">Glass / LCD (Red)</option>
+                  <option value="dark">Function / Other (Dark)</option>
+                </select>
+                <button id="btn-wf-add-tag" class="btn btn-primary btn-xs" type="button">+ Add Tag</button>
+                <button id="btn-wf-reset-tags" class="btn btn-ghost btn-xs" type="button" title="Restore default condition tags">↺ Defaults</button>
+              </div>
+              <div style="font-size:11px; color:var(--ink-muted); margin-top:5px;">
+                While Manage mode is open, click the <code>✕</code> on any tag above to hide/remove it, or double-click a tag to rename it.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ==================== TAB 3: PRICING & SALES ==================== -->
+        <div id="wf-tab-cost" class="wf-tab-pane hidden">
+          <div class="section-box">
+            <div class="section-box-title">
+              <span>Cost Calculator (Paid HK$ ÷ Foreign Price = Auto Ex.Rate)</span>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button id="btn-apply-tax10" class="btn btn-xs" type="button">+10% JP Tax</button>
+                <button id="btn-lot-split-toggle" class="btn btn-xs" type="button">Multi-Watch Package / Lot</button>
+              </div>
+            </div>
+
+            <div id="lot-split-helper" class="hidden" style="margin-bottom:10px; padding:10px; background:var(--surface); border:1px solid var(--border); border-radius:6px;">
+              <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Multi-Watch Package / Lot Helper:</div>
+              <div class="form-grid-3">
+                <div class="field">
+                  <label for="wf-lot-count">Watches in Order</label>
+                  <input id="wf-lot-count" type="number" min="1" max="30" value="1" />
+                </div>
+                <div class="field span-2">
+                  <label for="wf-lot-mode">Cost Handling Mode</label>
+                  <select id="wf-lot-mode">
+                    <option value="package">Lump-Sum Package (1 merged price for all N watches — like Rows 239–241)</option>
+                    <option value="split">Split Cost Equally across all N watches</option>
+                  </select>
+                </div>
+                <div class="field span-3">
+                  <label for="wf-lot-models">Other Model Numbers in this Package/Lot (comma-separated)</label>
+                  <input id="wf-lot-models" type="text" placeholder="e.g. BGW-100WC-7T, BGW-100-1" />
+                </div>
+              </div>
+            </div>
+
+            <div class="form-grid-4">
+              <div class="field">
+                <label for="wf-foreign-price">Original Price (Foreign)</label>
+                <div class="input-with-curr">
+                  <input id="wf-foreign-price" type="number" step="any" placeholder="e.g. 7500" />
+                  <select id="wf-foreign-curr">
+                    <option value="JPY">¥</option>
+                    <option value="HKD">$</option>
+                    <option value="GBP">£</option>
+                    <option value="MYR">RM</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="wf-unit-hkd">Actual Paid (HK$)</label>
+                <input id="wf-unit-hkd" type="number" step="0.01" placeholder="e.g. 395.30" />
+              </div>
+              <div class="field">
+                <label for="wf-fx">Ex. Rate (HK$ ÷ Foreign)</label>
+                <input id="wf-fx" type="number" step="0.00001" placeholder="Auto" />
+              </div>
+              <div class="field">
+                <label for="wf-qty">Qty</label>
+                <input id="wf-qty" type="number" min="1" value="1" />
+              </div>
+              <div class="field">
+                <label for="wf-fee">Service Fee</label>
+                <div class="input-with-curr">
+                  <input id="wf-fee" type="number" step="0.01" placeholder="15.60" />
+                  <select id="wf-fee-curr">
+                    <option value="HKD">$</option>
+                    <option value="JPY">¥</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="wf-tax">Tax</label>
+                <div class="input-with-curr">
+                  <input id="wf-tax" type="number" step="0.01" placeholder="0" />
+                  <select id="wf-tax-curr">
+                    <option value="HKD">$</option>
+                    <option value="JPY">¥</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="wf-local-ship">Local Shipping</label>
+                <div class="input-with-curr">
+                  <input id="wf-local-ship" type="number" step="0.01" placeholder="0" />
+                  <select id="wf-local-curr">
+                    <option value="HKD">$</option>
+                    <option value="JPY">¥</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="wf-intl-ship">Intl Shipping (HK$)</label>
+                <input id="wf-intl-ship" type="number" step="0.01" placeholder="0" />
+              </div>
+              <div class="field">
+                <label for="wf-discount">Discount (subtracted)</label>
+                <div class="input-with-curr">
+                  <input id="wf-discount" type="number" step="0.01" placeholder="0" />
+                  <select id="wf-discount-curr">
+                    <option value="HKD">$</option>
+                    <option value="JPY">¥</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="wf-sales-price">Sales Price (HK$)</label>
+                <input id="wf-sales-price" type="number" step="0.01" placeholder="If sold" />
+              </div>
+              <div class="field">
+                <label for="wf-sold-date">Sold Date</label>
+                <input id="wf-sold-date" type="date" />
+              </div>
+              <div class="field">
+                <label for="wf-sales-channel">Sales Channel</label>
+                <select id="wf-sales-channel"></select>
+              </div>
+            </div>
+
+            <div class="cost-summary-bar" style="margin-top:12px;">
+              <span>Total Cost: <strong id="wf-calc-total">$0.00</strong></span>
+              <span id="wf-calc-fx" style="font-size:12px; color:#cbd5e1;"></span>
+              <span id="wf-calc-profit"></span>
+            </div>
           </div>
         </div>
       </form>
@@ -1204,32 +1304,65 @@
       <strong style="font-size:12px;">Quick Edit Condition Chips</strong>
       <button id="btn-close-chip-popover" class="btn btn-ghost btn-xs" type="button">✕</button>
     </div>
-    <div id="chip-popover-list" class="chips-wrap" style="margin-bottom:10px;"></div>
+    <div id="chip-popover-list" class="chips-wrap" style="margin-bottom:8px;"></div>
+    <div id="cp-others-wrap" class="wf-others-wrap hidden" style="margin-bottom:8px;">
+      <div style="display:flex; gap:5px;">
+        <input id="cp-others-text" type="text" placeholder="Custom 'Others' note..." />
+        <button id="btn-cp-apply-others" class="btn btn-xs" type="button">Add</button>
+      </div>
+    </div>
     <div style="display:flex; justify-content:flex-end; gap:6px;">
       <button id="btn-save-chip-popover" class="btn btn-primary btn-xs" type="button">Save Chips</button>
     </div>
   </div>
 
-  <!-- ==================== INLINE NOTE / ORDER ID POPOVER ==================== -->
-  <div id="note-popover" class="chip-popover hidden" style="width:360px;">
+  <!-- ==================== INLINE NOTE, ORDER ID & CUSTOM MOD POPOVER ==================== -->
+  <div id="note-popover" class="chip-popover note-popover-panel hidden">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-      <strong id="note-popover-title" style="font-size:12.5px;">Order ID &amp; Remarks</strong>
+      <strong id="note-popover-title" style="font-size:12.5px;">Details &amp; Custom Mod</strong>
       <button id="btn-close-note-popover" class="btn btn-ghost btn-xs" type="button">✕</button>
     </div>
-    <div class="field" style="margin-bottom:8px;">
+
+    <!-- Integrated Mini Custom Bezel / Band / Transparent Selector -->
+    <div class="np-mod-box">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:6px; flex-wrap:wrap;">
+        <span style="font-size:11px; font-weight:800; color:var(--ink);">Custom Bezel / Band</span>
+        <span id="np-mod-preview-pill" class="mod-preview-pill">
+          <span id="np-mod-preview-dot" class="color-dot hidden"></span>
+          <span id="np-mod-preview-text">None</span>
+        </span>
+      </div>
+      <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+        <div id="np-part-group" class="segmented segmented-xs" role="group" aria-label="Quick custom part">
+          <button type="button" data-np-part="" class="active">None</button>
+          <button type="button" data-np-part="bezel">Bezel</button>
+          <button type="button" data-np-part="band">Band</button>
+          <button type="button" data-np-part="both">B&amp;B</button>
+        </div>
+        <label class="mod-transparent-toggle" style="font-size:11px;" title="Transparent finish (T.) e.g. Custom T.Blue Bezel">
+          <input id="np-transparent" type="checkbox" />
+          <span><code>T.</code></span>
+        </label>
+        <input id="np-custom-color" type="color" value="#3c78d8" title="Pick custom hex color" style="width:28px; height:24px; padding:1px; border:1px solid var(--border-strong); border-radius:5px; cursor:pointer; margin-left:auto;" />
+      </div>
+      <div id="np-color-picker" class="np-swatch-strip"></div>
+      <input id="np-mod-extra" type="text" placeholder="Optional extra mod note (leave blank for auto)" style="margin-top:6px; font-size:11.5px; padding:4px 7px;" />
+    </div>
+
+    <div class="field" style="margin-bottom:7px;">
       <label for="np-order-id">Order / Auction ID</label>
       <input id="np-order-id" type="text" placeholder="e.g. b1241124919" />
     </div>
-    <div class="field" style="margin-bottom:8px;">
+    <div class="field" style="margin-bottom:7px;">
       <label for="np-listing-title">Fetched Listing Title (Yahoo / Funbid · hover only)</label>
       <input id="np-listing-title" type="text" placeholder="Auto-fetched Japanese title (clear to hide)" />
     </div>
-    <div class="field" style="margin-bottom:10px;">
+    <div class="field" style="margin-bottom:9px;">
       <label for="np-notes">Cell Notes / Print Label Bullets</label>
-      <textarea id="np-notes" rows="4" placeholder="- w/ Tin Can Only&#10;- B&amp;B turned yellow&#10;- Used Condition"></textarea>
+      <textarea id="np-notes" rows="3" placeholder="- w/ Tin Can Only&#10;- Used Condition"></textarea>
     </div>
     <div style="display:flex; justify-content:flex-end; gap:6px;">
-      <button id="btn-save-note-popover" class="btn btn-primary btn-xs" type="button">Save Note</button>
+      <button id="btn-save-note-popover" class="btn btn-primary btn-xs" type="button">Save Changes</button>
     </div>
   </div>
 
@@ -1317,36 +1450,46 @@
     </div>
   </div>
 
-  <!-- ==================== THEME & COLOR CUSTOMIZER POPOVER ==================== -->
-  <div id="theme-popover" class="chip-popover theme-popover hidden" role="dialog" aria-label="Customize Colors and Themes">
+  <!-- ==================== ENHANCED THEME, COLOR & TYPOGRAPHY STUDIO ==================== -->
+  <div id="theme-popover" class="chip-popover theme-popover hidden" role="dialog" aria-label="Customize Colors, Themes and Typography">
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-      <strong style="font-size:13px;">🎨 Theme &amp; Color Studio</strong>
+      <strong style="font-size:13px;">🎨 Theme, Color &amp; Font Studio</strong>
       <button id="btn-close-theme-popover" class="btn btn-ghost btn-xs" type="button">✕</button>
     </div>
 
-    <div class="tp-section-label">Light Mode Presets</div>
-    <div id="tp-light-presets" class="tp-preset-grid"></div>
+    <div class="tp-scroll-body">
+      <div class="tp-section-label">Light Mode Presets</div>
+      <div id="tp-light-presets" class="tp-preset-grid"></div>
 
-    <div class="tp-section-label" style="margin-top:10px;">Night Mode Presets</div>
-    <div id="tp-dark-presets" class="tp-preset-grid"></div>
+      <div class="tp-section-label" style="margin-top:10px;">Night Mode Presets</div>
+      <div id="tp-dark-presets" class="tp-preset-grid"></div>
 
-    <div class="tp-section-label" style="margin-top:12px; display:flex; justify-content:space-between; align-items:center;">
-      <span>Custom Colors</span>
-      <span id="tp-mode-badge" class="chip chip-blue" style="font-size:9.5px; text-transform:none;">Light Mode</span>
-    </div>
-    <div class="tp-color-row">
-      <label for="tp-topbar-color">Top Bar Background</label>
-      <input id="tp-topbar-color" type="color" value="#0f2240" />
-    </div>
-    <div class="tp-color-row">
-      <label for="tp-thead-color">Table Header Background</label>
-      <input id="tp-thead-color" type="color" value="#dce8fb" />
-    </div>
-    <div style="font-size:10.5px; color:var(--ink-muted); margin-top:4px;">
-      Text, icons, and borders auto-switch for crisp contrast on any color you pick.
+      <div class="tp-section-label" style="margin-top:12px; display:flex; justify-content:space-between; align-items:center;">
+        <span>Custom Colors</span>
+        <span id="tp-mode-badge" class="chip chip-blue" style="font-size:9.5px; text-transform:none;">Light Mode</span>
+      </div>
+      <div class="tp-color-grid">
+        <label class="tp-color-cell"><span>Top Bar</span><input id="tp-topbar-color" type="color" value="#0f2240" /></label>
+        <label class="tp-color-cell"><span>Table Header</span><input id="tp-thead-color" type="color" value="#1d4ed8" /></label>
+        <label class="tp-color-cell"><span>Table Surface</span><input id="tp-surface-color" type="color" value="#ffffff" /></label>
+        <label class="tp-color-cell"><span>Alt Row Tint</span><input id="tp-rowalt-color" type="color" value="#f8fafc" /></label>
+        <label class="tp-color-cell"><span>Button Color</span><input id="tp-btn-color" type="color" value="#2563eb" /></label>
+        <label class="tp-color-cell"><span>Total Cost</span><input id="tp-accent-color" type="color" value="#b45309" /></label>
+      </div>
+
+      <div class="tp-section-label" style="margin-top:12px;">Typography (List Font &amp; Size)</div>
+      <div class="tp-typo-row">
+        <select id="tp-font-family" class="filter-select" style="width:100%; font-size:12px;" aria-label="Display font"></select>
+        <div id="tp-font-size-group" class="segmented segmented-xs" style="width:100%; justify-content:space-between;" role="group" aria-label="List font size">
+          <button type="button" data-font-size="s" title="Compact 12.5px">S</button>
+          <button type="button" data-font-size="m" class="active" title="Default 13.5px">M</button>
+          <button type="button" data-font-size="l" title="Comfort 14.5px">L</button>
+          <button type="button" data-font-size="xl" title="Large 15.5px">XL</button>
+        </div>
+      </div>
     </div>
 
-    <div style="display:flex; justify-content:space-between; gap:8px; margin-top:12px; padding-top:9px; border-top:1px solid var(--border);">
+    <div style="display:flex; justify-content:space-between; gap:8px; margin-top:10px; padding-top:9px; border-top:1px solid var(--border);">
       <button id="btn-tp-reset" class="btn btn-xs" type="button">↺ Reset Default</button>
       <button id="btn-tp-save" class="btn btn-primary btn-xs" type="button">Save &amp; Sync</button>
     </div>
@@ -1392,6 +1535,11 @@
       </div>
     </div>
   </div>
+
+  <!-- Compact Floating Back-to-Top Button -->
+  <button id="btn-back-to-top" class="back-to-top-btn hidden no-print" type="button" aria-label="Back to top" title="Back to top">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+  </button>
 
   <datalist id="datalist-models"></datalist>
   <datalist id="datalist-batches"></datalist>
