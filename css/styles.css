@@ -212,17 +212,17 @@ a:hover {
 }
 
 .auth-logo {
-  width: 78px;
-  height: 78px;
-  border-radius: 18px;
-  background: #ffffff;
-  border: 1.5px solid var(--border);
-  padding: 8px;
+  width: 84px;
+  height: 84px;
+  border-radius: 20px;
+  background: linear-gradient(145deg, #0b1220, #1e293b);
+  border: 2px solid rgba(245, 158, 11, 0.72);
+  padding: 7px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 16px;
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.34);
 }
 
 .auth-logo img {
@@ -391,17 +391,17 @@ a:hover {
 }
 
 .brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 9px;
-  background: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  padding: 3px;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #0b1220, #1e293b);
+  border: 1.5px solid rgba(251, 191, 36, 0.55);
+  padding: 2px;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.28);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
 }
 
 .brand-mark img {
@@ -3323,7 +3323,7 @@ table.data-table tbody tr.row-selected:not(.row-sold) {
   --col-divider: rgba(161, 161, 170, 0.16);
 }
 [data-theme="dark"][data-dark-scheme="black-red"] .brand-mark {
-  background: #ffffff;
+  background: linear-gradient(145deg, #09090b, #18181b);
   border: 1.5px solid #ef4444;
   box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35), 0 3px 10px rgba(225, 29, 46, 0.45);
 }
@@ -3824,8 +3824,8 @@ table.data-table.has-custom-widths td {
     gap: 7px;
   }
   .brand-mark {
-    width: 30px;
-    height: 30px;
+    width: 34px;
+    height: 34px;
     padding: 2px;
   }
   .topbar-actions {
