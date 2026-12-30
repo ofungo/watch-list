@@ -6,8 +6,8 @@
   <title>G-Shock Watch List — Collection, Sales & Label Manager</title>
   <meta name="description" content="Personal G-Shock watch inventory, proxy cost calculator, bulk batch importer, Band & Bezel tracker, and A4 cut-out label printer." />
   <meta name="theme-color" content="#0f172a" />
-  <link rel="icon" type="image/png" href="./assets/gshock-app-icon.png?v=2" />
-  <link rel="apple-touch-icon" href="./assets/gshock-app-icon.png?v=2" />
+  <link rel="icon" type="image/png" href="./assets/gshock-app-icon.png?v=3" />
+  <link rel="apple-touch-icon" href="./assets/gshock-app-icon.png?v=3" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -19,7 +19,7 @@
   <section id="auth-screen" class="auth-screen">
     <div class="auth-card">
       <div class="auth-logo" aria-hidden="true">
-        <img src="./assets/gshock-icon.png?v=2" alt="G-Shock Watch List" />
+        <img src="./assets/gshock-icon.png?v=3" alt="G-Shock Watch List" />
       </div>
       <h1>G-Shock Watch List</h1>
       <p>Widescreen collection vault, proxy cost calculator, bulk batch importer, Band &amp; Bezel tracker, and A4 label printer.</p>
@@ -30,7 +30,7 @@
       <div id="auth-error" class="auth-error hidden"></div>
       <div class="auth-meta">
         Protected by Cloud Firestore Security Rules · Authorized owner only
-        <div style="margin-top:8px;"><span id="auth-version-badge" class="version-badge mono">v2.7.1</span></div>
+        <div style="margin-top:8px;"><span id="auth-version-badge" class="version-badge mono">v2.7.2</span></div>
       </div>
     </div>
   </section>
@@ -41,10 +41,10 @@
       <div class="topbar-inner">
         <div class="brand">
           <div class="brand-mark">
-            <img src="./assets/gshock-icon.png?v=2" alt="G-Shock Watch List" />
+            <img src="./assets/gshock-icon.png?v=3" alt="G-Shock Watch List" />
           </div>
           <span>Watch List</span>
-          <span id="app-version-badge" class="version-badge mono" title="Watch List v2.7.1 · Built 2026-12-30">v2.7.1</span>
+          <span id="app-version-badge" class="version-badge mono" title="Watch List v2.7.2 · Built 2026-12-30">v2.7.2</span>
         </div>
 
         <nav class="nav-tabs" aria-label="Primary navigation">
@@ -907,6 +907,10 @@
             </div>
           </div>
           <div class="field span-2">
+            <label for="wf-listing-title">Fetched Listing Title (Yahoo / Funbid — hover reference only, not printed on A4 labels)</label>
+            <input id="wf-listing-title" type="text" placeholder="Auto-fetched auction title (optional — clear to hide from hover card)" />
+          </div>
+          <div class="field span-2">
             <label for="wf-label-notes">Cell Notes / Print Label Remarks (1 bullet per line — appears on Hover Card &amp; A4 Label)</label>
             <textarea id="wf-label-notes" rows="3" placeholder="- w/ Tin Can Only&#10;- B&amp;B turned yellow&#10;- Used Condition"></textarea>
           </div>
@@ -1215,6 +1219,10 @@
     <div class="field" style="margin-bottom:8px;">
       <label for="np-order-id">Order / Auction ID</label>
       <input id="np-order-id" type="text" placeholder="e.g. b1241124919" />
+    </div>
+    <div class="field" style="margin-bottom:8px;">
+      <label for="np-listing-title">Fetched Listing Title (Yahoo / Funbid · hover only)</label>
+      <input id="np-listing-title" type="text" placeholder="Auto-fetched Japanese title (clear to hide)" />
     </div>
     <div class="field" style="margin-bottom:10px;">
       <label for="np-notes">Cell Notes / Print Label Bullets</label>

@@ -8,7 +8,7 @@
   "theme_color": "#18181b",
   "icons": [
     {
-      "src": "./assets/gshock-app-icon.png?v=2",
+      "src": "./assets/gshock-app-icon.png?v=3",
       "sizes": "192x192",
       "type": "image/png"
     }

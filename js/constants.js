@@ -1,6 +1,6 @@
 // Shared domain constants matching the user's G-Shock Watch List & Band&Bezel workflow
 
-export const APP_VERSION = "v2.7.1";
+export const APP_VERSION = "v2.7.2";
 export const APP_BUILD_DATE = "2026-12-30";
 
 export const LIGHT_THEME_PRESETS = [

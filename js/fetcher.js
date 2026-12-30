@@ -13,7 +13,7 @@ const MODEL_PREFIXES = [
 ];
 
 const MODEL_EXTRACT_GLOBAL_RE = new RegExp(
-  `(?<![A-Z0-9])(${MODEL_PREFIXES.join("|")})[-\\s]?([A-Z]?\\d{2,4}[A-Z]{0,4}(?:-[0-9A-Z]{1,6})?)(?![A-Z0-9])`,
+  `(?<![A-Z0-9])(${MODEL_PREFIXES.join("|")})[-\\s]?([A-Z]?\\d{2,4}[A-Z]{0,5}(?:-[0-9A-Z]{1,8})?)(?![A-Z0-9])`,
   "gi"
 );
 
@@ -22,13 +22,15 @@ const UI_NOISE_IMG_RE = /na_170x170|favicon|spacer|blank\.gif|logo|icon|badge|bu
 
 export function normalizeFullWidth(str) {
   return String(str || "")
+    .replace(/[\u200B-\u200D\uFEFF]/g, "")
     .replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
     .replace(/\u3000/g, " ")
-    .replace(/[－ー―–—−]/g, "-");
+    .replace(/[\u2010-\u2015\u2212\u30FC\uFF0D\uFF70\u00AD]/g, "-");
 }
 
 export function extractModelsFromTitle(title) {
   const norm = normalizeFullWidth(title)
+    .replace(/(CASIO|G-SHOCK|GSHOCK|BABY-G|BABYG)(?=[A-Z]{1,3}[-]?[A-Z]?\d)/gi, "$1 ")
     .replace(/\bMT-G\b/gi, "MTG")
     .replace(/\bMR-G\b/gi, "MRG")
     .replace(/\s+/g, " ")

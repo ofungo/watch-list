@@ -65,6 +65,7 @@ import {
 import {
   APPS_SCRIPT_FETCHER_CODE,
   extractModelFromTitle,
+  extractModelsFromTitle,
   isPlaceholderModel,
   parseLetaoEndDate,
   fetchListingDetails,
@@ -1923,7 +1924,11 @@ function showNoteHoverCard(watchId, clientX, clientY) {
       <strong class="mono" style="font-size:12.5px;">${escHtml(titleText)}</strong>
       ${orderId ? `<span class="order-id-pill">${escHtml(orderId)}</span>` : ""}
     </div>
-    ${listingTitle ? `<div style="margin-top:5px; font-size:11.5px; color:var(--ink-secondary); line-height:1.35;">${escHtml(listingTitle)}</div>` : ""}
+    ${
+      listingTitle
+        ? `<div style="margin-top:6px; font-size:10px; font-weight:700; text-transform:uppercase; letter-spacing:0.04em; color:var(--ink-muted);">Yahoo / Funbid Title</div><div style="margin-top:2px; font-size:11.5px; color:var(--ink-secondary); line-height:1.35;">${escHtml(listingTitle)}</div>`
+        : ""
+    }
     ${body ? `<div class="hover-note-body">${escHtml(body)}</div>` : ""}
     <div style="margin-top:6px; font-size:10.5px; color:var(--ink-muted);">Click 📝 to edit Order ID &amp; Remarks</div>
   `;
@@ -2072,11 +2077,12 @@ function openNotePopover(watchId, anchorEl) {
   const titleText = (w.model || "").trim() || w.orderId || "Watch";
   $("note-popover-title").textContent = `Notes — ${titleText}`;
   $("np-order-id").value = w.orderId || "";
+  $("np-listing-title").value = w.listingTitle || "";
   $("np-notes").value = getCleanNoteBody(w);
   const pop = $("note-popover");
   pop.classList.remove("hidden");
   const rect = anchorEl.getBoundingClientRect();
-  positionFloatingCard(pop, rect.left - 16, rect.bottom - 6, 370, 260);
+  positionFloatingCard(pop, rect.left - 16, rect.bottom - 6, 370, 320);
   setTimeout(() => $("np-notes").focus(), 40);
 }
 
@@ -3080,11 +3086,11 @@ async function handleFetchDetailsForWatches(targetWatches, statusEl = null, opts
           }
         }
 
-        if (info) {
-          const before = cloneDoc(w);
-          const after = cloneDoc(w);
-          let changed = false;
+        const before = cloneDoc(w);
+        const after = cloneDoc(w);
+        let changed = false;
 
+        if (info) {
           if (info.purchaseDate && info.purchaseDate !== after.purchaseDate) {
             after.purchaseDate = info.purchaseDate;
             changed = true;
@@ -3093,51 +3099,55 @@ async function handleFetchDetailsForWatches(targetWatches, statusEl = null, opts
             after.listingTitle = info.title;
             changed = true;
           }
-          if (isPlaceholderModel(after.model, after.orderId)) {
-            const lotModels = Array.isArray(info.models) ? info.models : [];
-            const pickedModel =
-              after.orderGroupType === "lot"
-                ? lotModels[(after.orderGroupIndex || 1) - 1] || ""
-                : info.model || lotModels[0] || "";
-            if (pickedModel && pickedModel !== after.model) {
-              after.model = pickedModel;
-              modelFilledCount += 1;
-              changed = true;
-            }
-          }
-          if (!isMetaOnly && info.photos.length) {
-            photosFound += info.photos.length;
-            const existingPhotos = getWatchPhotos(after);
-            const alreadyAllCloud =
-              existingPhotos.length > 0 &&
-              existingPhotos.every((u) => /res\.cloudinary\.com/i.test(u)) &&
-              (existingPhotos.length > 1 || existingPhotos.length >= info.photos.length);
-
-            if (!forcePhotos && alreadyAllCloud) {
-              photosSkippedCloud += 1;
-            } else {
-              let nextPhotos = info.photos;
-              let nextBytes = { ...(after.photoBytes || {}) };
-              if (shouldCloudSync) {
-                const sRes = await syncPhotosListToCloudinary(info.photos, state.settings, {
-                  includeGithub: false,
-                  urlCache,
-                  inFlight: inFlightUpload,
-                  concurrency: 3
-                });
-                nextPhotos = sRes.photos;
-                nextBytes = { ...nextBytes, ...sRes.bytesByUrl };
-                photosUploaded += sRes.syncedCount;
-              }
-              after.photos = nextPhotos;
-              after.photoUrl = nextPhotos[0] || after.photoUrl;
-              after.photoBytes = nextBytes;
-              changed = true;
-            }
-          }
-
-          if (changed) watchChanges.push({ id: w.id, before, after });
         }
+
+        if (isPlaceholderModel(after.model, after.orderId)) {
+          const liveModels = Array.isArray(info?.models) && info.models.length ? info.models : [];
+          const fallbackModels = extractModelsFromTitle(info?.title || after.listingTitle || "");
+          const lotModels = liveModels.length ? liveModels : fallbackModels;
+          const isMultiLot = after.orderGroupType === "lot" && Number(after.orderGroupSize || 0) > 1;
+          const pickedModel = isMultiLot
+            ? lotModels[(after.orderGroupIndex || 1) - 1] || ""
+            : (info?.model && !isPlaceholderModel(info.model, after.orderId) ? info.model : "") || lotModels[0] || "";
+          if (pickedModel && pickedModel !== after.model) {
+            after.model = pickedModel;
+            modelFilledCount += 1;
+            changed = true;
+          }
+        }
+
+        if (info && !isMetaOnly && info.photos.length) {
+          photosFound += info.photos.length;
+          const existingPhotos = getWatchPhotos(after);
+          const alreadyAllCloud =
+            existingPhotos.length > 0 &&
+            existingPhotos.every((u) => /res\.cloudinary\.com/i.test(u)) &&
+            (existingPhotos.length > 1 || existingPhotos.length >= info.photos.length);
+
+          if (!forcePhotos && alreadyAllCloud) {
+            photosSkippedCloud += 1;
+          } else {
+            let nextPhotos = info.photos;
+            let nextBytes = { ...(after.photoBytes || {}) };
+            if (shouldCloudSync) {
+              const sRes = await syncPhotosListToCloudinary(info.photos, state.settings, {
+                includeGithub: false,
+                urlCache,
+                inFlight: inFlightUpload,
+                concurrency: 3
+              });
+              nextPhotos = sRes.photos;
+              nextBytes = { ...nextBytes, ...sRes.bytesByUrl };
+              photosUploaded += sRes.syncedCount;
+            }
+            after.photos = nextPhotos;
+            after.photoUrl = nextPhotos[0] || after.photoUrl;
+            after.photoBytes = nextBytes;
+            changed = true;
+          }
+        }
+
+        if (changed) watchChanges.push({ id: w.id, before, after });
 
         done += 1;
         const stepMsg = isMetaOnly
@@ -3523,6 +3533,7 @@ function openWatchModal(watchId = null, prefillBatchId = null) {
     state.selectedCustomColor = w.customColor || "";
     $("wf-location").value = w.location || "";
     $("wf-mod-note").value = w.modNote || "";
+    $("wf-listing-title").value = w.listingTitle || "";
     $("wf-label-notes").value = getCleanNoteBody(w);
 
     $("wf-fx").value = w.fxRate || "";
@@ -3635,6 +3646,7 @@ async function handleSaveWatch(e) {
     location: $("wf-location").value.trim(),
     modNote: $("wf-mod-note").value.trim(),
     customColor: state.selectedCustomColor || "",
+    listingTitle: $("wf-listing-title").value.trim(),
     labelNotes,
     cellNote: [orderId, labelNotes].filter(Boolean).join("\n"),
     purchaseDate: $("wf-date").value,
@@ -4295,8 +4307,15 @@ async function applyClipToWatchModal(clip, opts = {}) {
     $("wf-date").value = clip.purchaseDate;
     applied += 1;
   }
-  if (clip.model && isPlaceholderModel($("wf-model").value, $("wf-order-id").value)) {
-    $("wf-model").value = clip.model;
+  if (clip.title && clip.title !== $("wf-listing-title").value.trim()) {
+    $("wf-listing-title").value = clip.title;
+    applied += 1;
+  }
+  const effectiveModel =
+    (clip.model && !isPlaceholderModel(clip.model, $("wf-order-id").value) ? clip.model : "") ||
+    extractModelFromTitle(clip.title || $("wf-listing-title").value || "");
+  if (effectiveModel && isPlaceholderModel($("wf-model").value, $("wf-order-id").value)) {
+    $("wf-model").value = effectiveModel;
     applied += 1;
   }
   if (clip.orderId && !$("wf-order-id").value.trim()) {
@@ -4307,7 +4326,7 @@ async function applyClipToWatchModal(clip, opts = {}) {
   if (isMetaOnly) {
     const parts = [];
     if (clip.purchaseDate) parts.push(`Date ${clip.purchaseDate}`);
-    if (clip.model) parts.push(`Model ${clip.model}`);
+    if (effectiveModel) parts.push(`Model ${effectiveModel}`);
     $("wf-upload-status").textContent = parts.length
       ? `Updated ${parts.join(" · ")} (0 photo uploads)`
       : "Listing fetched — no Date or Model found.";
@@ -4872,13 +4891,14 @@ function wireEvents() {
     const w = state.watches.find((x) => x.id === id);
     if (!w) return;
     const orderId = $("np-order-id").value.trim();
+    const listingTitle = $("np-listing-title").value.trim();
     const labelNotes = $("np-notes").value.trim();
     const cellNote = [orderId, labelNotes].filter(Boolean).join("\n");
     try {
       await commitTrackedChange({
         actionType: "Inline Edit",
         summary: `Updated notes for ${w.model || orderId || "watch"}`,
-        watchChanges: [{ id, before: cloneDoc(w), after: { ...cloneDoc(w), orderId, labelNotes, cellNote } }]
+        watchChanges: [{ id, before: cloneDoc(w), after: { ...cloneDoc(w), orderId, listingTitle, labelNotes, cellNote } }]
       });
       $("note-popover").classList.add("hidden");
       toast(`Saved note for ${w.model || orderId || "watch"}`, "success");
