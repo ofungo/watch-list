@@ -1961,9 +1961,10 @@ table.data-table thead th.col-num {
   border-color: #2563eb;
 }
 
-/* ==================== TOTAL COST (BOLD GOLD ONLY) & ORDER GROUP BRACKETS ==================== */
-table.data-table thead th.col-total-cost {
-  color: #b45309;
+/* ==================== TOTAL COST (BOLD GOLD VALUES, AUTO-CONTRAST HEADER) & ORDER GROUP BRACKETS ==================== */
+table.data-table thead th.col-total-cost,
+[data-theme="dark"] table.data-table thead th.col-total-cost {
+  color: var(--thead-ink);
 }
 table.data-table tbody td.col-total-cost {
   color: #b45309;
@@ -1971,9 +1972,6 @@ table.data-table tbody td.col-total-cost {
   font-size: 13px;
 }
 
-[data-theme="dark"] table.data-table thead th.col-total-cost {
-  color: #fbbf24;
-}
 [data-theme="dark"] table.data-table tbody td.col-total-cost {
   color: #fbbf24;
 }
